@@ -1,0 +1,10 @@
+# Local development override: binds Postgres and Redis to loopback (127.0.0.1) only.
+# For production deployment, run: docker compose -f docker-compose.yml up -d --build
+services:
+  postgres:
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5434}:5432"
+
+  redis:
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6380}:6379"

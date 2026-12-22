@@ -1,0 +1,13 @@
+{$DOMAIN:localhost} {
+	encode gzip zstd
+
+	# SSE endpoints must not be buffered
+	@sse {
+		path /api/orders/*/track /api/ops/stream
+	}
+	reverse_proxy @sse app:3000 {
+		flush_interval -1
+	}
+
+	reverse_proxy app:3000
+}
