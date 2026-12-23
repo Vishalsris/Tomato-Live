@@ -15,8 +15,8 @@ export interface CreateEvalActorsInput {
 }
 
 export interface EvalActorsResult {
-  riders: Array<{ id: string; token: string; capacity: number; lat: number; lng: number }>;
-  restaurants: Array<{ id: string; token: string; lat: number; lng: number }>;
+  riders: Array<{ id: string; token: string; capacity: number }>;
+  restaurants: Array<{ id: string; token: string }>;
   customers: Array<{ id: string; token: string }>;
 }
 
@@ -141,8 +141,6 @@ export class EvalService {
         riderIds.map(async (id, i) => ({
           id,
           capacity: riderCaps[i],
-          lat: riderPoints[i].lat,
-          lng: riderPoints[i].lng,
           token: await this.authService.signToken({
             id,
             role: 'rider',
@@ -156,8 +154,6 @@ export class EvalService {
       Promise.all(
         restIds.map(async (id, i) => ({
           id,
-          lat: restLats[i],
-          lng: restLngs[i],
           token: await this.authService.signToken({
             id,
             role: 'restaurant',

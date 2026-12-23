@@ -147,10 +147,17 @@ describe('Phase 1: Health, Swagger, Errors, Auth & Eval Actors', () => {
     expect(body.customers).toHaveLength(3);
 
     for (const r of body.riders) {
+      expect(Object.keys(r).sort()).toEqual(['capacity', 'id', 'token']);
       expect(r.capacity).toBe(3);
       expect(typeof r.token).toBe('string');
       const score = await ctx.redis.zscore(REDIS_KEYS.ridersLastSeen, r.id);
       expect(score).not.toBeNull();
+    }
+    for (const rest of body.restaurants) {
+      expect(Object.keys(rest).sort()).toEqual(['id', 'token']);
+    }
+    for (const cust of body.customers) {
+      expect(Object.keys(cust).sort()).toEqual(['id', 'token']);
     }
 
     const nearby = (await ctx.redis.geosearch(
