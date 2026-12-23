@@ -21,6 +21,7 @@ const envSchema = z.object({
   JWT_SECRET: z.string().min(16, 'JWT_SECRET must be at least 16 characters'),
   JWT_EXPIRES_IN: z.string().default('24h'),
   PAYMENT_WEBHOOK_SECRET: z.string().min(8, 'PAYMENT_WEBHOOK_SECRET must be at least 8 characters'),
+  PAYMENT_WEBHOOK_TOLERANCE_SECONDS: z.coerce.number().int().positive().default(300),
 
   EVAL_ENABLED: booleanFromEnv.default(false),
   DEMO_RUSH_ENABLED: booleanFromEnv.default(false),
@@ -29,8 +30,12 @@ const envSchema = z.object({
   DISPATCH_MAX_RADIUS_KM: z.coerce.number().positive().default(20),
   DISPATCH_RETRY_COOLDOWN_MS: z.coerce.number().int().nonnegative().default(30000),
   DISPATCH_OFFER_TTL_SECONDS: z.coerce.number().int().positive().default(30),
+  DISPATCH_OFFER_TTL_MS: z.coerce.number().int().positive().optional(),
   DISPATCH_SWEEPER_INTERVAL_MS: z.coerce.number().int().positive().default(5000),
+  DISPATCH_NO_RIDER_BASE_DELAY_MS: z.coerce.number().int().positive().default(1500),
+  DISPATCH_MAX_BACKOFF_MS: z.coerce.number().int().positive().default(15000),
   RIDER_STALE_SECONDS: z.coerce.number().int().positive().default(60),
+  RIDER_STALE_MS: z.coerce.number().int().positive().optional(),
 
   LLM_API_KEY: z.string().optional().default(''),
   LLM_BASE_URL: z.string().default('https://api.openai.com/v1'),
@@ -39,6 +44,14 @@ const envSchema = z.object({
 });
 
 export type AppConfig = z.infer<typeof envSchema>;
+
+export function getOfferTtlMs(cfg: AppConfig): number {
+  return cfg.DISPATCH_OFFER_TTL_MS ?? cfg.DISPATCH_OFFER_TTL_SECONDS * 1000;
+}
+
+export function getRiderStaleMs(cfg: AppConfig): number {
+  return cfg.RIDER_STALE_MS ?? cfg.RIDER_STALE_SECONDS * 1000;
+}
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const parsed = envSchema.safeParse(env);

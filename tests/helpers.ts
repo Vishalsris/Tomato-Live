@@ -8,6 +8,7 @@ import { runMigrations } from '../src/db/migrate.js';
 import { runSeed } from '../src/db/seed.js';
 import { createRedisClient, REDIS_KEYS } from '../src/redis/client.js';
 import { buildApp, type BuiltApp } from '../src/api.js';
+import { startDispatchWorker, type WorkerRuntime } from '../src/worker.js';
 
 export interface TestContext {
   cfg: AppConfig;
@@ -15,6 +16,7 @@ export interface TestContext {
   redis: Redis;
   built: BuiltApp;
   app: FastifyInstance;
+  worker: WorkerRuntime | null;
 }
 
 function getRedisDbIndex(redisUrl: string): number {
@@ -37,7 +39,6 @@ async function ensureTestDatabaseExists(testDatabaseUrl: string): Promise<void> 
     throw new Error(`Refusing to use non-test database '${targetDb}'. TEST_DATABASE_URL must end with '_test'.`);
   }
 
-  // Connect to the default 'postgres' admin DB on the same host/user/password
   const adminUrl = new URL(testDatabaseUrl);
   adminUrl.pathname = '/postgres';
 
@@ -54,7 +55,10 @@ async function ensureTestDatabaseExists(testDatabaseUrl: string): Promise<void> 
   }
 }
 
-export async function createTestContext(overrides: Record<string, string> = {}): Promise<TestContext> {
+export async function createTestContext(
+  overrides: Record<string, string> = {},
+  options: { startWorker?: boolean } = {},
+): Promise<TestContext> {
   const testDbUrl = process.env.TEST_DATABASE_URL;
   const testRedisUrl = process.env.TEST_REDIS_URL;
 
@@ -96,10 +100,20 @@ export async function createTestContext(overrides: Record<string, string> = {}):
   const built = await buildApp({ db, redis, cfg });
   await built.app.ready();
 
-  return { cfg, db, redis, built, app: built.app };
+  const worker = options.startWorker
+    ? startDispatchWorker(cfg.REDIS_URL, built.dispatchService, cfg.DISPATCH_SWEEPER_INTERVAL_MS, () => {
+        // Silence expected rollback/test-cleanup worker logs only
+      })
+    : null;
+
+  return { cfg, db, redis, built, app: built.app, worker };
 }
 
-export async function resetTestData(db: Pool, redis: Redis): Promise<void> {
+export async function resetTestData(
+  db: Pool,
+  redis: Redis,
+  built?: BuiltApp,
+): Promise<void> {
   // Hard safety guard so tests can never wipe live or demo data
   const dbCheck = await db.query<{ db: string }>('SELECT current_database() AS db');
   const currentDb = dbCheck.rows[0]?.db ?? '';
@@ -108,6 +122,15 @@ export async function resetTestData(db: Pool, redis: Redis): Promise<void> {
   }
   if (redis.options.db === 0 || redis.options.db === undefined) {
     throw new Error(`SAFETY ABORT: resetTestData refused to clean Redis DB 0`);
+  }
+
+  if (built) {
+    await built.dispatchQueues.dispatchQueue.drain(true).catch(() => {});
+    await built.dispatchQueues.expireQueue.drain(true).catch(() => {});
+    await built.dispatchQueues.dispatchQueue.clean(0, 1000, 'completed').catch(() => {});
+    await built.dispatchQueues.dispatchQueue.clean(0, 1000, 'failed').catch(() => {});
+    await built.dispatchQueues.expireQueue.clean(0, 1000, 'completed').catch(() => {});
+    await built.dispatchQueues.expireQueue.clean(0, 1000, 'failed').catch(() => {});
   }
 
   await db.query(`
@@ -120,17 +143,28 @@ export async function resetTestData(db: Pool, redis: Redis): Promise<void> {
     RESTART IDENTITY CASCADE;
   `);
 
-  // Delete non-demo users (cascades to eval riders/restaurants) and reset demo rider counters
   await db.query(`DELETE FROM users WHERE is_demo = false`);
   await db.query(`UPDATE riders SET active_load = 0, pending_offers = 0, is_online = false`);
 
-  // Flush only the isolated test Redis DB (guaranteed != 0 above)
-  await redis.flushdb();
-  // Confirm riders keys absent
-  await redis.del(REDIS_KEYS.ridersGeo, REDIS_KEYS.ridersLastSeen);
+  // Clean only app-owned location keys (do NOT flushdb while BullMQ workers poll)
+  const riderIds = await redis.zrange(REDIS_KEYS.ridersLastSeen, 0, -1);
+  const pipeline = redis.pipeline();
+  pipeline.del(REDIS_KEYS.ridersGeo);
+  pipeline.del(REDIS_KEYS.ridersLastSeen);
+  for (const id of riderIds) {
+    pipeline.del(REDIS_KEYS.riderMeta(id));
+  }
+  await pipeline.exec();
+  // Also sweep any stray rider:meta:* keys
+  const metaKeys = await redis.keys('rider:meta:*');
+  if (metaKeys.length > 0) {
+    await redis.del(...metaKeys);
+  }
 }
 
-export async function destroyTestContext(ctx: TestContext): Promise<void> {
+export async function destroyTestContext(ctx: TestContext | undefined): Promise<void> {
+  if (!ctx) return;
+  if (ctx.worker) await ctx.worker.stop();
   await ctx.app.close();
   await ctx.redis.quit();
   await ctx.db.end();

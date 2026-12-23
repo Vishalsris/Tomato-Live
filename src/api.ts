@@ -4,7 +4,7 @@ import swagger from '@fastify/swagger';
 import swaggerUi from '@fastify/swagger-ui';
 import type { Pool } from 'pg';
 import type { Redis } from 'ioredis';
-import { config, type AppConfig } from './config.js';
+import { config, getOfferTtlMs, getRiderStaleMs, type AppConfig } from './config.js';
 import { registerErrorHandlers } from './shared/errors.js';
 import { buildLoggerOptions } from './shared/logger.js';
 import { AuthService } from './modules/auth/auth.service.js';
@@ -13,12 +13,20 @@ import { OrdersService, type OrdersHooks } from './modules/orders/orders.service
 import { registerOrdersRoutes } from './modules/orders/orders.routes.js';
 import { EvalService } from './modules/eval/eval.service.js';
 import { registerEvalRoutes } from './modules/eval/eval.routes.js';
+import { LocationsService } from './modules/locations/locations.service.js';
+import { registerLocationsRoutes } from './modules/locations/locations.routes.js';
+import { PaymentsService } from './modules/payments/payments.service.js';
+import { registerPaymentsRoutes } from './modules/payments/payments.routes.js';
+import { DispatchQueues } from './modules/dispatch/dispatch.queue.js';
+import { DispatchService } from './modules/dispatch/dispatch.service.js';
+import { registerDispatchRoutes } from './modules/dispatch/dispatch.routes.js';
 
 export interface BuildAppDeps {
   db: Pool;
   redis: Redis;
   cfg?: AppConfig;
   ordersHooks?: OrdersHooks;
+  dispatchQueues?: DispatchQueues;
 }
 
 export interface BuiltApp {
@@ -26,6 +34,11 @@ export interface BuiltApp {
   authService: AuthService;
   ordersService: OrdersService;
   evalService: EvalService;
+  locationsService: LocationsService;
+  paymentsService: PaymentsService;
+  dispatchQueues: DispatchQueues;
+  dispatchService: DispatchService;
+  ownsDispatchQueues: boolean;
 }
 
 export async function buildApp(deps: BuildAppDeps): Promise<BuiltApp> {
@@ -46,7 +59,7 @@ export async function buildApp(deps: BuildAppDeps): Promise<BuiltApp> {
       info: {
         title: 'Tomato Live API',
         description: 'Food order dispatch and live tracking system',
-        version: '0.1.0',
+        version: '0.2.0',
       },
       components: {
         securitySchemes: {
@@ -101,13 +114,67 @@ export async function buildApp(deps: BuildAppDeps): Promise<BuiltApp> {
     },
   );
 
+  const ownsDispatchQueues = !deps.dispatchQueues;
+  const dispatchQueues = deps.dispatchQueues ?? new DispatchQueues(cfg.REDIS_URL);
+
   const authService = new AuthService(deps.db, cfg.JWT_SECRET, cfg.JWT_EXPIRES_IN);
-  const ordersService = new OrdersService(deps.db, deps.ordersHooks);
+  const locationsService = new LocationsService(deps.redis);
+  const paymentsService = new PaymentsService(
+    deps.db,
+    cfg.PAYMENT_WEBHOOK_SECRET,
+    cfg.PAYMENT_WEBHOOK_TOLERANCE_SECONDS,
+  );
+  const dispatchService = new DispatchService(
+    deps.db,
+    deps.redis,
+    locationsService,
+    dispatchQueues,
+    {
+      startRadiusKm: cfg.DISPATCH_START_RADIUS_KM,
+      maxRadiusKm: cfg.DISPATCH_MAX_RADIUS_KM,
+      offerTtlMs: getOfferTtlMs(cfg),
+      retryCooldownMs: cfg.DISPATCH_RETRY_COOLDOWN_MS,
+      riderStaleMs: getRiderStaleMs(cfg),
+      noRiderBaseDelayMs: cfg.DISPATCH_NO_RIDER_BASE_DELAY_MS,
+      maxBackoffMs: cfg.DISPATCH_MAX_BACKOFF_MS,
+    },
+  );
+
+  const ordersService = new OrdersService(deps.db, {
+    ...deps.ordersHooks,
+    onOrderReady: async (orderId: string) => {
+      // Never dispatch inside the HTTP request: enqueue a BullMQ job only
+      await dispatchQueues.enqueueDispatch(orderId, 0);
+      if (deps.ordersHooks?.onOrderReady) {
+        await deps.ordersHooks.onOrderReady(orderId);
+      }
+    },
+  });
+
   const evalService = new EvalService(deps.db, deps.redis, authService);
 
   await registerAuthRoutes(app, authService);
   await registerOrdersRoutes(app, ordersService, authService);
+  await registerLocationsRoutes(app, locationsService, authService);
+  await registerPaymentsRoutes(app, paymentsService, authService);
+  await registerDispatchRoutes(app, dispatchService, authService);
   await registerEvalRoutes(app, evalService, { evalEnabled: cfg.EVAL_ENABLED });
 
-  return { app, authService, ordersService, evalService };
+  if (ownsDispatchQueues) {
+    app.addHook('onClose', async () => {
+      await dispatchQueues.close();
+    });
+  }
+
+  return {
+    app,
+    authService,
+    ordersService,
+    evalService,
+    locationsService,
+    paymentsService,
+    dispatchQueues,
+    dispatchService,
+    ownsDispatchQueues,
+  };
 }

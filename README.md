@@ -2,7 +2,7 @@
 
 Food order dispatch and live tracking system built for one city (50,000 orders/day).
 
-## Status (Phase 1 Verified — Waiting for Phase 2)
+## Status (Phase 2 Verified — Waiting for Phase 3)
 
 | Area | Status |
 | --- | --- |
@@ -11,15 +11,16 @@ Food order dispatch and live tracking system built for one city (50,000 orders/d
 | Migrations & seed (demo riders kept offline; no hard-coded secrets) | Done & verified (Phase 1) |
 | Auth, JWT roles, ownership checks, standard error envelope | Done & verified (Phase 1) |
 | Swagger OpenAPI docs at `/docs` | Done & verified (Phase 1) |
-| Eval actors bulk creation (`EVAL_ENABLED=true`) | Done & verified (Phase 1) |
+| Eval actors bulk creation (`EVAL_ENABLED=true`, exact contract fields) | Done & verified (Phase 1 + `ca4bec7`) |
 | Order creation with concurrent idempotency & server-side pricing | Done & verified (Phase 1) |
 | Order state machine, conditional updates, `order_events`, cancel lock order | Done & verified (Phase 1) |
 | Isolated test DB (`*_test`) & Redis DB (`/1`) with safety abort guards | Done & verified (Phase 1) |
-| Locations (`GEOADD`/`ZADD`), payments HMAC webhook, mock provider | Pending (Phase 2) |
-| BullMQ dispatch engine, offer expiry, sweeper, batching | Pending (Phase 2–3) |
-| SSE live tracking, ETA, AI support, delay classifier, rate limiting | Pending (Phase 3–4) |
-| React + Vite + Leaflet mission-control frontend | Pending (Phase 5) |
-| Load simulator (`npm run simulate`) & `ARCHITECTURE.md` | Pending (Phase 5–6) |
+| Locations (`GEOADD`/`ZADD`, speed smoothing, 60 s offline sweep, no DB write) | Done & verified (Phase 2) |
+| Payments HMAC webhook (raw bytes, `timingSafeEqual`, rollback on error, mock `/pay`) | Done & verified (Phase 2) |
+| BullMQ dispatch engine (`order -> offer -> rider`, offers/accept/reject, 30 s TTL, 5 s sweeper, cooldown, expanding radius) | Done & verified (Phase 2) |
+| SSE live tracking, ETA, AI support, delay classifier, batching, rate limiting | Pending (Phase 3) |
+| React + Vite + Leaflet mission-control frontend | Pending (Phase 4) |
+| Load simulator (`npm run simulate`) & `ARCHITECTURE.md` | Pending (Phase 5) |
 
 ## Quick Start (Local Development)
 
@@ -59,3 +60,4 @@ docker compose -f docker-compose.yml up -d --build
 | Phase | Tool / Assistant | Summary of AI-Assisted Work | Verification & Bugs Caught |
 | --- | --- | --- | --- |
 | Phase 1 | Antigravity (Gemini) | Planned architecture/file tree; incorporated user overrides (lock order `order -> offer -> rider`, currency-unit money, inline eval items rule, Caddy HTTPS, Redis `noeviction`, demo rider isolation); scaffolded config, Compose (`docker-compose.yml` + loopback-only `docker-compose.override.yml`), schema, migrations, seed, auth, Swagger `/docs`, eval actors, orders/idempotency/state machine, isolated test harness, and integration tests. | Diagnosed host port collision (`5433` belonged to `grievance_db`, causing `28P01`; moved Tomato Live dev ports to loopback `5434`/`6380`). Fixed real Postgres migration bug (`riders_capacity_check` collided with Postgres auto-named `CHECK (capacity > 0)` — renamed table constraint to `riders_total_load_check`). Removed all hard-coded passwords/fallbacks and locked down prod Compose ports. Verified `typecheck`, `build`, `migrate`, `seed`, Redis `noeviction`, `/docs`, `POST /api/eval/actors` (redacted), intact demo DB, and **3 consecutive test runs passing 12/12 each**. |
+| Phase 2 | Antigravity (Gemini) | Audited uncommitted work after restart; committed `eval/actors` exact contract cleanup separately (`ca4bec7`). Implemented locations (`GEOADD`/`ZADD`, speed smoothing, 60 s offline sweep, zero DB write), payments (raw-body HMAC webhook with `timingSafeEqual`, rollback on unknown order/wrong amount, duplicate `{duplicate:true}`, `REFUND_PENDING` on cancelled order, mock `/api/orders/:id/pay`), BullMQ dispatch worker (`dispatch-order`, `expire-offer`, never dispatching in HTTP request), `GET offers`, `accept`, `reject`, 30 s default TTL, 5 s default sweeper, cooldown + expanding radius, strict `order -> offer -> rider` lock order, and `PROGRESS.md`. Added missing `rejectOffer` test and live accept-vs-expire boundary race test. | Verified `npm run typecheck`, `npm run build`, Redis `maxmemory-policy noeviction`, and **20/20 consecutive runs passing (4 files, 27/27 tests each)** against real PostgreSQL, Redis, and BullMQ. |
