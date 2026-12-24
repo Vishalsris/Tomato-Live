@@ -36,6 +36,7 @@ const envSchema = z.object({
   DISPATCH_MAX_BACKOFF_MS: z.coerce.number().int().positive().default(15000),
   RIDER_STALE_SECONDS: z.coerce.number().int().positive().default(60),
   RIDER_STALE_MS: z.coerce.number().int().positive().optional(),
+  SSE_HEARTBEAT_INTERVAL_MS: z.coerce.number().int().positive().default(15000),
 
   LLM_API_KEY: z.string().optional().default(''),
   LLM_BASE_URL: z.string().default('https://api.openai.com/v1'),

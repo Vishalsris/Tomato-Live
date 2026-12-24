@@ -5,6 +5,8 @@ import swaggerUi from '@fastify/swagger-ui';
 import type { Pool } from 'pg';
 import type { Redis } from 'ioredis';
 import { config, getOfferTtlMs, getRiderStaleMs, type AppConfig } from './config.js';
+import { REDIS_KEYS } from './redis/client.js';
+import { PubSubHub } from './redis/pubsub.js';
 import { registerErrorHandlers } from './shared/errors.js';
 import { buildLoggerOptions } from './shared/logger.js';
 import { AuthService } from './modules/auth/auth.service.js';
@@ -20,6 +22,8 @@ import { registerPaymentsRoutes } from './modules/payments/payments.routes.js';
 import { DispatchQueues } from './modules/dispatch/dispatch.queue.js';
 import { DispatchService } from './modules/dispatch/dispatch.service.js';
 import { registerDispatchRoutes } from './modules/dispatch/dispatch.routes.js';
+import { EtaService } from './modules/tracking/eta.service.js';
+import { registerTrackingRoutes } from './modules/tracking/tracking.routes.js';
 
 export interface BuildAppDeps {
   db: Pool;
@@ -38,6 +42,8 @@ export interface BuiltApp {
   paymentsService: PaymentsService;
   dispatchQueues: DispatchQueues;
   dispatchService: DispatchService;
+  etaService: EtaService;
+  pubsub: PubSubHub;
   ownsDispatchQueues: boolean;
 }
 
@@ -116,13 +122,51 @@ export async function buildApp(deps: BuildAppDeps): Promise<BuiltApp> {
 
   const ownsDispatchQueues = !deps.dispatchQueues;
   const dispatchQueues = deps.dispatchQueues ?? new DispatchQueues(cfg.REDIS_URL);
+  const pubsub = new PubSubHub(deps.redis, cfg.REDIS_URL);
+  const etaService = new EtaService(deps.db, deps.redis);
 
   const authService = new AuthService(deps.db, cfg.JWT_SECRET, cfg.JWT_EXPIRES_IN);
-  const locationsService = new LocationsService(deps.redis);
+  const locationsService = new LocationsService(deps.redis, {
+    onLocationUpdated: async (snapshot) => {
+      const orderIds = await etaService.getActiveOrderIdsForRider(snapshot.rider_id);
+      if (orderIds.length === 0) return;
+      await Promise.all(
+        orderIds.map(async (orderId) => {
+          const channel = REDIS_KEYS.orderEventsChannel(orderId);
+          await pubsub.publish(channel, 'rider_location', {
+            order_id: orderId,
+            rider_id: snapshot.rider_id,
+            lat: snapshot.lat,
+            lng: snapshot.lng,
+            ts: snapshot.ts,
+            speed_kmh: snapshot.speed_kmh,
+          });
+          const eta = await etaService.computeOrderEta(orderId, {
+            lat: snapshot.lat,
+            lng: snapshot.lng,
+            ts: snapshot.ts,
+            speed_kmh: snapshot.speed_kmh,
+          });
+          if (eta) {
+            await pubsub.publish(channel, 'eta', eta);
+          }
+        }),
+      );
+    },
+  });
   const paymentsService = new PaymentsService(
     deps.db,
     cfg.PAYMENT_WEBHOOK_SECRET,
     cfg.PAYMENT_WEBHOOK_TOLERANCE_SECONDS,
+    {
+      onPaymentUpdated: async (event) => {
+        const channel = REDIS_KEYS.orderEventsChannel(event.order_id);
+        await pubsub.publish(channel, 'status', {
+          order_id: event.order_id,
+          payment_status: event.payment_status,
+        });
+      },
+    },
   );
   const dispatchService = new DispatchService(
     deps.db,
@@ -138,6 +182,21 @@ export async function buildApp(deps: BuildAppDeps): Promise<BuiltApp> {
       noRiderBaseDelayMs: cfg.DISPATCH_NO_RIDER_BASE_DELAY_MS,
       maxBackoffMs: cfg.DISPATCH_MAX_BACKOFF_MS,
     },
+    {
+      onRiderAssigned: async (event) => {
+        const channel = REDIS_KEYS.orderEventsChannel(event.order_id);
+        await pubsub.publish(channel, 'status', {
+          order_id: event.order_id,
+          status: 'READY',
+          rider_id: event.rider_id,
+          offer_id: event.offer_id,
+        });
+        const eta = await etaService.computeOrderEta(event.order_id);
+        if (eta) {
+          await pubsub.publish(channel, 'eta', eta);
+        }
+      },
+    },
   );
 
   const ordersService = new OrdersService(deps.db, {
@@ -149,6 +208,23 @@ export async function buildApp(deps: BuildAppDeps): Promise<BuiltApp> {
         await deps.ordersHooks.onOrderReady(orderId);
       }
     },
+    onOrderChanged: async (orderId, event) => {
+      const channel = REDIS_KEYS.orderEventsChannel(orderId);
+      await pubsub.publish(channel, 'status', {
+        order_id: orderId,
+        status: event.order.status,
+        payment_status: event.order.payment_status,
+        rider_id: event.order.rider_id,
+        order: event.order,
+      });
+      const eta = await etaService.computeOrderEta(orderId);
+      if (eta) {
+        await pubsub.publish(channel, 'eta', eta);
+      }
+      if (deps.ordersHooks?.onOrderChanged) {
+        await deps.ordersHooks.onOrderChanged(orderId, event);
+      }
+    },
   });
 
   const evalService = new EvalService(deps.db, deps.redis, authService);
@@ -158,13 +234,21 @@ export async function buildApp(deps: BuildAppDeps): Promise<BuiltApp> {
   await registerLocationsRoutes(app, locationsService, authService);
   await registerPaymentsRoutes(app, paymentsService, authService);
   await registerDispatchRoutes(app, dispatchService, authService);
+  await registerTrackingRoutes(app, {
+    db: deps.db,
+    authService,
+    etaService,
+    pubsub,
+    heartbeatIntervalMs: cfg.SSE_HEARTBEAT_INTERVAL_MS,
+  });
   await registerEvalRoutes(app, evalService, { evalEnabled: cfg.EVAL_ENABLED });
 
-  if (ownsDispatchQueues) {
-    app.addHook('onClose', async () => {
+  app.addHook('onClose', async () => {
+    await pubsub.close();
+    if (ownsDispatchQueues) {
       await dispatchQueues.close();
-    });
-  }
+    }
+  });
 
   return {
     app,
@@ -175,6 +259,8 @@ export async function buildApp(deps: BuildAppDeps): Promise<BuiltApp> {
     paymentsService,
     dispatchQueues,
     dispatchService,
+    etaService,
+    pubsub,
     ownsDispatchQueues,
   };
 }

@@ -18,8 +18,19 @@ export interface RiderLocationSnapshot {
   speed_kmh: number;
 }
 
+export interface LocationsHooks {
+  onLocationUpdated?: (snapshot: RiderLocationSnapshot) => Promise<void>;
+}
+
 export class LocationsService {
-  constructor(private readonly redis: Redis) {}
+  constructor(
+    private readonly redis: Redis,
+    private hooks: LocationsHooks = {},
+  ) {}
+
+  setHooks(hooks: LocationsHooks): void {
+    this.hooks = { ...this.hooks, ...hooks };
+  }
 
   async recordPing(user: AuthUser, riderId: string, ping: RiderLocationPing): Promise<RiderLocationSnapshot> {
     if (user.role !== 'admin' && (user.role !== 'rider' || user.id !== riderId)) {
@@ -59,13 +70,19 @@ export class LocationsService {
     });
     await pipeline.exec();
 
-    return {
+    const snapshot: RiderLocationSnapshot = {
       rider_id: riderId,
       lat: ping.lat,
       lng: ping.lng,
       ts: nowMs,
       speed_kmh: Number(speedKmh.toFixed(2)),
     };
+
+    if (this.hooks.onLocationUpdated) {
+      await this.hooks.onLocationUpdated(snapshot).catch(() => {});
+    }
+
+    return snapshot;
   }
 
   async sweepSilentRiders(staleMs: number, nowMs: number = Date.now()): Promise<{ removed: number; riderIds: string[] }> {

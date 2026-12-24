@@ -49,6 +49,10 @@ interface OfferRow {
   is_expired?: boolean;
 }
 
+export interface DispatchHooks {
+  onRiderAssigned?: (event: { order_id: string; rider_id: string; offer_id: string }) => Promise<void>;
+}
+
 export class DispatchService {
   constructor(
     private readonly db: Pool,
@@ -56,7 +60,12 @@ export class DispatchService {
     private readonly locationsService: LocationsService,
     private readonly queues: DispatchQueues,
     private readonly options: DispatchOptions,
+    private hooks: DispatchHooks = {},
   ) {}
+
+  setHooks(hooks: DispatchHooks): void {
+    this.hooks = { ...this.hooks, ...hooks };
+  }
 
   private radiusForAttempt(attempt: number): number {
     const start = this.options.startRadiusKm;
@@ -322,7 +331,7 @@ export class DispatchService {
       throw new AppError(403, 'FORBIDDEN', 'Offer does not belong to this rider');
     }
 
-    return withTransaction(this.db, async (client) => {
+    const result = await withTransaction(this.db, async (client) => {
       // 1. Lock ORDER first
       const orderRes = await client.query<OrderRow>(
         `SELECT * FROM orders WHERE id = $1 FOR UPDATE`,
@@ -346,10 +355,13 @@ export class DispatchService {
       // Repeating a successful accept returns 200 idempotently
       if (offer.status === 'ACCEPTED') {
         return {
-          offer_id: offer.id,
-          order_id: offer.order_id,
-          status: 'ACCEPTED',
-          rider_id: riderId,
+          result: {
+            offer_id: offer.id,
+            order_id: offer.order_id,
+            status: 'ACCEPTED',
+            rider_id: riderId,
+          },
+          newlyAssigned: false,
         };
       }
 
@@ -424,12 +436,27 @@ export class DispatchService {
       );
 
       return {
-        offer_id: offer.id,
-        order_id: offer.order_id,
-        status: 'ACCEPTED',
-        rider_id: riderId,
+        result: {
+          offer_id: offer.id,
+          order_id: offer.order_id,
+          status: 'ACCEPTED',
+          rider_id: riderId,
+        },
+        newlyAssigned: true,
       };
     });
+
+    if (result.newlyAssigned && this.hooks.onRiderAssigned) {
+      await this.hooks
+        .onRiderAssigned({
+          order_id: result.result.order_id,
+          rider_id: riderId,
+          offer_id: result.result.offer_id,
+        })
+        .catch(() => {});
+    }
+
+    return result.result;
   }
 
   async rejectOffer(user: AuthUser, riderId: string, offerId: string): Promise<OfferActionResult> {

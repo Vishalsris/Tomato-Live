@@ -71,12 +71,21 @@ export function verifyWebhookSignature(
   }
 }
 
+export interface PaymentsHooks {
+  onPaymentUpdated?: (event: { order_id: string; payment_status: string; status: string }) => Promise<void>;
+}
+
 export class PaymentsService {
   constructor(
     private readonly db: Pool,
     private readonly webhookSecret: string,
     private readonly toleranceSeconds: number = 300,
+    private hooks: PaymentsHooks = {},
   ) {}
+
+  setHooks(hooks: PaymentsHooks): void {
+    this.hooks = { ...this.hooks, ...hooks };
+  }
 
   async handleWebhook(
     signatureHeader: string | undefined,
@@ -98,7 +107,7 @@ export class PaymentsService {
     }
     const amountCents = toCents(payload.data.amount);
 
-    return withTransaction(this.db, async (client) => {
+    const result = await withTransaction(this.db, async (client) => {
       // 1. Lock order first (ensures unknown order rolls back cleanly without recording event id)
       const orderRes = await client.query<OrderRow>(
         `SELECT * FROM orders WHERE id = $1 FOR UPDATE`,
@@ -161,6 +170,18 @@ export class PaymentsService {
 
       return { received: true, duplicate: false, order_id: order.id, payment_status: nextPaymentStatus };
     });
+
+    if (!result.duplicate && result.order_id && result.payment_status && this.hooks.onPaymentUpdated) {
+      await this.hooks
+        .onPaymentUpdated({
+          order_id: result.order_id,
+          payment_status: result.payment_status,
+          status: result.payment_status,
+        })
+        .catch(() => {});
+    }
+
+    return result;
   }
 
   async createMockPaymentRequest(user: AuthUser, orderId: string): Promise<{ rawBody: Buffer; signature: string; eventId: string; amount: number }> {
