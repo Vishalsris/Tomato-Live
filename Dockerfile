@@ -16,7 +16,7 @@ COPY package*.json ./
 RUN npm ci --omit=dev
 
 COPY --from=builder /app/dist ./dist
-COPY src/db/schema.sql ./src/db/schema.sql
+COPY src/db/schema.sql ./dist/db/schema.sql
 
 EXPOSE 3000
 CMD ["sh", "-c", "node dist/db/migrate.js && node dist/server.js"]
