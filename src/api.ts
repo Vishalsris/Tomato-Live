@@ -24,6 +24,9 @@ import { DispatchService } from './modules/dispatch/dispatch.service.js';
 import { registerDispatchRoutes } from './modules/dispatch/dispatch.routes.js';
 import { EtaService } from './modules/tracking/eta.service.js';
 import { registerTrackingRoutes } from './modules/tracking/tracking.routes.js';
+import { SupportTools } from './modules/support/support.tools.js';
+import { SupportService } from './modules/support/support.service.js';
+import { registerSupportRoutes } from './modules/support/support.routes.js';
 
 export interface BuildAppDeps {
   db: Pool;
@@ -44,6 +47,8 @@ export interface BuiltApp {
   dispatchService: DispatchService;
   etaService: EtaService;
   pubsub: PubSubHub;
+  supportTools: SupportTools;
+  supportService: SupportService;
   ownsDispatchQueues: boolean;
 }
 
@@ -228,6 +233,13 @@ export async function buildApp(deps: BuildAppDeps): Promise<BuiltApp> {
   });
 
   const evalService = new EvalService(deps.db, deps.redis, authService);
+  const supportTools = new SupportTools(deps.db, etaService);
+  const supportService = new SupportService(supportTools, {
+    apiKey: cfg.LLM_API_KEY,
+    baseUrl: cfg.LLM_BASE_URL,
+    model: cfg.LLM_MODEL,
+    timeoutMs: cfg.LLM_TIMEOUT_MS,
+  });
 
   await registerAuthRoutes(app, authService);
   await registerOrdersRoutes(app, ordersService, authService);
@@ -241,6 +253,7 @@ export async function buildApp(deps: BuildAppDeps): Promise<BuiltApp> {
     pubsub,
     heartbeatIntervalMs: cfg.SSE_HEARTBEAT_INTERVAL_MS,
   });
+  await registerSupportRoutes(app, supportService, supportTools, authService);
   await registerEvalRoutes(app, evalService, { evalEnabled: cfg.EVAL_ENABLED });
 
   app.addHook('onClose', async () => {
@@ -261,6 +274,8 @@ export async function buildApp(deps: BuildAppDeps): Promise<BuiltApp> {
     dispatchService,
     etaService,
     pubsub,
+    supportTools,
+    supportService,
     ownsDispatchQueues,
   };
 }
