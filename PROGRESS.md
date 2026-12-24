@@ -1,27 +1,17 @@
 # Tomato Live — Progress
 
 ## Phase 1 (Complete — `1c3ffd0`)
-- [x] `.gitignore` committed first (`f9e1330`)
-- [x] Project setup, Docker Compose (Postgres, Redis `noeviction`, Caddy HTTPS, prod port lockdown, loopback-only override)
-- [x] Migrations, schema constraints, seed (demo riders offline)
-- [x] Auth (scrypt + HS256 JWT), roles, ownership guards, standard error envelope
-- [x] Swagger OpenAPI docs at `/docs`
-- [x] Eval actors bulk creation (`EVAL_ENABLED=true`)
-- [x] Orders creation with concurrent idempotency, server-side pricing, state machine, `order_events`
-- [x] Isolated test DB (`*_test`) & Redis DB (`/1`) with safety abort guards
+- [x] `.gitignore`, Docker Compose lockdown, migrations, seed, auth, `/docs`, eval actors, orders & state machine, isolated test DB/Redis
 
-## Phase 2 (Complete & Verified — 20/20 Runs Passed)
-- [x] Cleanup commit `ca4bec7`: `POST /api/eval/actors` returns exact fields (`riders {id, token, capacity}`, `restaurants {id, token}`, `customers {id, token}`)
-- [x] Rider locations (`GEOADD`/`ZADD`, speed smoothing, zero DB write/ping) & 60 s offline sweep
-- [x] Payments raw-body HMAC webhook (`timingSafeEqual`, 300 s window, rollback on unknown order/wrong amount, duplicate `{duplicate:true}`, `REFUND_PENDING` on cancelled order) + mock `/api/orders/:id/pay`
-- [x] BullMQ dispatch worker (`dispatch-order`, `expire-offer`), never dispatching inside HTTP request
-- [x] `GET /api/riders/:id/offers`, `POST .../accept`, `POST .../reject`, 30 s default TTL, 5 s default sweeper
-- [x] Strict lock order `order -> offer -> rider` in every transaction
-- [x] Cooldown after timeout/reject + expanding radius (`DISPATCH_START_RADIUS_KM` -> `DISPATCH_MAX_RADIUS_KM`) + retry round
-- [x] Full test suite (4 files, 27 tests) passed **20/20 consecutive runs** against real Postgres, Redis & BullMQ
-- [x] `typecheck` and `build` passed; AI usage log updated
+## Phase 2 (Complete — `ca4bec7`, `14b0750`)
+- [x] Exact `/api/eval/actors` fields, locations & 60 s offline sweep, raw-body HMAC payments webhook & mock `/pay`, BullMQ dispatch (`order -> offer -> rider`), offers/accept/reject, 30 s TTL, 5 s sweeper, 20/20 test runs passed
+
+## Phase 3 (In Progress)
+- [x] Step 1: `npm run simulate` (`scripts/simulate.ts`) built & passed full load test (100 riders, 300 orders / 120 s, 45 s drain): `300/300` orders offered, `p95 READY->offer = 70.2 ms`, `295` delivered, `47/47` late accepts rejected `409`, `0` double assignments, `0` capacity breaches, `0` unexpected errors
+- [ ] Step 2: Redis pub/sub multiplexer, ETA service, SSE tracking (`GET /api/orders/:id/track`) + real SSE client test
+- [ ] Step 3: Rule-based delay classifier + `POST /api/support/ask` (exact tool names: `get_order`, `get_order_timeline`, `get_rider_eta`, template fallback, scoping) + tests
+- [ ] Step 4: Docker Compose + Caddy verification, deployment instructions, run simulator against live URL, AI usage log, commit & stop
 
 ## Next (Not Started — Wait for Approval)
-- Phase 3: SSE tracking (`/api/orders/:id/track`, Redis pub/sub, ETA, heartbeat), AI support + delay classification, bonus (batching, Redis rate limiting)
-- Phase 4: React + Vite + Leaflet mission-control frontend
-- Phase 5: Load simulator (`npm run simulate`), `ARCHITECTURE.md`, full end-to-end verification
+- Bonus: Batching & Redis rate limiting
+- Frontend: React + Vite + Leaflet mission-control UI
