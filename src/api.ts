@@ -100,7 +100,10 @@ export async function buildApp(deps: BuildAppDeps): Promise<BuiltApp> {
     },
   });
 
-  registerErrorHandlers(app);
+  const publicDir = resolve(__apiDirname, 'public');
+  const hasPublicDir = existsSync(publicDir);
+
+  registerErrorHandlers(app, { registerNotFound: !hasPublicDir });
 
   // Health check
   app.get(
@@ -307,8 +310,7 @@ export async function buildApp(deps: BuildAppDeps): Promise<BuiltApp> {
   await registerEvalRoutes(app, evalService, { evalEnabled: cfg.EVAL_ENABLED });
 
   // Serve built React + Vite frontend from dist/public (when present)
-  const publicDir = resolve(__apiDirname, 'public');
-  if (existsSync(publicDir)) {
+  if (hasPublicDir) {
     await app.register(fastifyStatic, {
       root: publicDir,
       prefix: '/',

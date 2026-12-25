@@ -41,12 +41,15 @@ export function fromCents(cents: number): number {
   return Number((cents / 100).toFixed(2));
 }
 
-export function registerErrorHandlers(app: {
-  setErrorHandler: (
-    handler: (err: FastifyError | Error, req: FastifyRequest, reply: FastifyReply) => void,
-  ) => void;
-  setNotFoundHandler: (handler: (req: FastifyRequest, reply: FastifyReply) => void) => void;
-}): void {
+export function registerErrorHandlers(
+  app: {
+    setErrorHandler: (
+      handler: (err: FastifyError | Error, req: FastifyRequest, reply: FastifyReply) => void,
+    ) => void;
+    setNotFoundHandler: (handler: (req: FastifyRequest, reply: FastifyReply) => void) => void;
+  },
+  options: { registerNotFound?: boolean } = {},
+): void {
   app.setErrorHandler((err, req, reply) => {
     if (err instanceof AppError) {
       reply.code(err.statusCode).send(formatError(err.code, err.message, err.details));
@@ -87,9 +90,11 @@ export function registerErrorHandlers(app: {
     reply.code(500).send(formatError('INTERNAL_ERROR', 'An unexpected error occurred', null));
   });
 
-  app.setNotFoundHandler((req, reply) => {
-    reply
-      .code(404)
-      .send(formatError('NOT_FOUND', `Route ${req.method} ${req.url.split('?')[0]} not found`, null));
-  });
+  if (options.registerNotFound !== false) {
+    app.setNotFoundHandler((req, reply) => {
+      reply
+        .code(404)
+        .send(formatError('NOT_FOUND', `Route ${req.method} ${req.url.split('?')[0]} not found`, null));
+    });
+  }
 }
