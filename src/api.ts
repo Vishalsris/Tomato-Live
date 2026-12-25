@@ -7,6 +7,7 @@ import type { Redis } from 'ioredis';
 import { config, getOfferTtlMs, getRiderStaleMs, type AppConfig } from './config.js';
 import { REDIS_KEYS } from './redis/client.js';
 import { PubSubHub } from './redis/pubsub.js';
+import { createRedisRateLimiter } from './redis/rateLimit.js';
 import { registerErrorHandlers } from './shared/errors.js';
 import { buildLoggerOptions } from './shared/logger.js';
 import { AuthService } from './modules/auth/auth.service.js';
@@ -186,6 +187,8 @@ export async function buildApp(deps: BuildAppDeps): Promise<BuiltApp> {
       riderStaleMs: getRiderStaleMs(cfg),
       noRiderBaseDelayMs: cfg.DISPATCH_NO_RIDER_BASE_DELAY_MS,
       maxBackoffMs: cfg.DISPATCH_MAX_BACKOFF_MS,
+      batchMaxPickupKm: cfg.BATCH_MAX_PICKUP_KM,
+      batchMaxDetourMinutes: cfg.BATCH_MAX_DETOUR_MINUTES,
     },
     {
       onRiderAssigned: async (event) => {
@@ -241,8 +244,24 @@ export async function buildApp(deps: BuildAppDeps): Promise<BuiltApp> {
     timeoutMs: cfg.LLM_TIMEOUT_MS,
   });
 
-  await registerAuthRoutes(app, authService);
-  await registerOrdersRoutes(app, ordersService, authService);
+  const loginRateLimit = createRedisRateLimiter(deps.redis, {
+    keyPrefix: 'login',
+    max: cfg.RATE_LIMIT_LOGIN_MAX,
+    windowMs: cfg.RATE_LIMIT_WINDOW_MS,
+  });
+  const supportRateLimit = createRedisRateLimiter(deps.redis, {
+    keyPrefix: 'support',
+    max: cfg.RATE_LIMIT_SUPPORT_MAX,
+    windowMs: cfg.RATE_LIMIT_WINDOW_MS,
+  });
+  const publicRateLimit = createRedisRateLimiter(deps.redis, {
+    keyPrefix: 'public',
+    max: cfg.RATE_LIMIT_PUBLIC_MAX,
+    windowMs: cfg.RATE_LIMIT_WINDOW_MS,
+  });
+
+  await registerAuthRoutes(app, authService, { loginRateLimit });
+  await registerOrdersRoutes(app, ordersService, authService, { publicRateLimit });
   await registerLocationsRoutes(app, locationsService, authService);
   await registerPaymentsRoutes(app, paymentsService, authService);
   await registerDispatchRoutes(app, dispatchService, authService);
@@ -253,7 +272,7 @@ export async function buildApp(deps: BuildAppDeps): Promise<BuiltApp> {
     pubsub,
     heartbeatIntervalMs: cfg.SSE_HEARTBEAT_INTERVAL_MS,
   });
-  await registerSupportRoutes(app, supportService, supportTools, authService);
+  await registerSupportRoutes(app, supportService, supportTools, authService, { supportRateLimit });
   await registerEvalRoutes(app, evalService, { evalEnabled: cfg.EVAL_ENABLED });
 
   app.addHook('onClose', async () => {

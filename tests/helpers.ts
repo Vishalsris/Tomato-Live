@@ -155,10 +155,14 @@ export async function resetTestData(
     pipeline.del(REDIS_KEYS.riderMeta(id));
   }
   await pipeline.exec();
-  // Also sweep any stray rider:meta:* keys
+  // Also sweep any stray rider:meta:* and ratelimit:* keys
   const metaKeys = await redis.keys('rider:meta:*');
   if (metaKeys.length > 0) {
     await redis.del(...metaKeys);
+  }
+  const rlKeys = await redis.keys('ratelimit:*');
+  if (rlKeys.length > 0) {
+    await redis.del(...rlKeys);
   }
 }
 

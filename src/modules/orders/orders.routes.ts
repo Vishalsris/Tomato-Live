@@ -1,4 +1,4 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, preHandlerAsyncHookHandler } from 'fastify';
 import { z } from 'zod';
 import type { AuthService } from '../auth/auth.service.js';
 import type { OrdersService } from './orders.service.js';
@@ -38,14 +38,22 @@ const listQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(200).optional(),
 });
 
+export interface OrdersRoutesOptions {
+  publicRateLimit?: preHandlerAsyncHookHandler;
+}
+
 export async function registerOrdersRoutes(
   app: FastifyInstance,
   ordersService: OrdersService,
   authService: AuthService,
+  options: OrdersRoutesOptions = {},
 ): Promise<void> {
+  const publicPreHandlers = options.publicRateLimit ? [options.publicRateLimit] : [];
+
   app.get(
     '/api/restaurants',
     {
+      preHandler: publicPreHandlers,
       schema: {
         tags: ['orders'],
         summary: 'List non-eval restaurants',
@@ -60,6 +68,7 @@ export async function registerOrdersRoutes(
   app.get(
     '/api/restaurants/:id/menu',
     {
+      preHandler: publicPreHandlers,
       schema: {
         tags: ['orders'],
         summary: 'Get restaurant menu items',

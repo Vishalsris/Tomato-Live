@@ -4,9 +4,11 @@ import type { Pool } from 'pg';
 import { withTransaction } from '../../db/pool.js';
 import { REDIS_KEYS } from '../../redis/client.js';
 import { AppError } from '../../shared/errors.js';
+import { DEFAULT_SPEED_KMH } from '../../shared/geo.js';
 import type { AuthUser } from '../auth/auth.service.js';
 import type { LocationsService } from '../locations/locations.service.js';
 import type { OrderRow } from '../orders/orders.service.js';
+import { evaluateBatchDetour } from './batching.js';
 import type { DispatchQueues } from './dispatch.queue.js';
 
 export interface DispatchOptions {
@@ -17,12 +19,16 @@ export interface DispatchOptions {
   riderStaleMs: number;
   noRiderBaseDelayMs: number;
   maxBackoffMs: number;
+  batchMaxPickupKm?: number;
+  batchMaxDetourMinutes?: number;
 }
 
 export interface DispatchResult {
   created: boolean;
   offer_id?: string;
   rider_id?: string;
+  is_batched?: boolean;
+  detour_minutes?: number;
   reason?: string;
   retry_delay_ms?: number;
 }
@@ -175,6 +181,40 @@ export class DispatchService {
       return { created: false, reason: 'NO_RIDER_FOUND', retry_delay_ms: retryDelayMs };
     }
 
+    // Prefer idle riders (active_load === 0) before batching onto busy riders (active_load === 1), nearest-first within each group
+    const loadRes = await this.db.query<{
+      id: string;
+      active_load: number;
+      pending_offers: number;
+      capacity: number;
+    }>(
+      `SELECT id, active_load, pending_offers, capacity
+       FROM riders
+       WHERE id = ANY($1::uuid[])`,
+      [eligible.map((c) => c.riderId)],
+    );
+    const loadMap = new Map(loadRes.rows.map((r) => [r.id, r]));
+    const prioritized = [...eligible]
+      .filter((c) => {
+        const info = loadMap.get(c.riderId);
+        return info ? info.active_load + info.pending_offers < info.capacity && info.active_load < 2 : false;
+      })
+      .sort((a, b) => {
+        const la = loadMap.get(a.riderId)?.active_load ?? 0;
+        const lb = loadMap.get(b.riderId)?.active_load ?? 0;
+        if (la !== lb) return la - lb;
+        return a.distanceKm - b.distanceKm;
+      });
+
+    if (prioritized.length === 0) {
+      const retryDelayMs = Math.min(
+        this.options.maxBackoffMs,
+        Math.round(this.options.noRiderBaseDelayMs * Math.pow(1.5, Math.min(attempt, 8))),
+      );
+      await this.queues.enqueueDispatch(orderId, attempt + 1, retryDelayMs);
+      return { created: false, reason: 'ALL_CANDIDATES_AT_CAPACITY', retry_delay_ms: retryDelayMs };
+    }
+
     // Create offer inside ONE transaction with strict lock order: order -> offer -> rider
     const txResult = await withTransaction(this.db, async (client) => {
       // 1. Lock ORDER first
@@ -196,8 +236,56 @@ export class DispatchService {
         return { created: false, reason: 'ALREADY_HAS_PENDING_OFFER' } as DispatchResult;
       }
 
-      // 3. Try reserving capacity slot on candidates nearest-first
-      for (const candidate of eligible) {
+      // 3. Try reserving capacity slot on candidates (idle first, then eligible batched 2nd order)
+      for (const candidate of prioritized) {
+        const candLoad = loadMap.get(candidate.riderId);
+        let isBatched = false;
+        let detourMinutes = 0;
+
+        if (candLoad && candLoad.active_load >= 1) {
+          // Check batching eligibility: max 2 orders on 1 route, close pickups, < 5 min detour for first customer
+          const activeOrdersRes = await client.query<{
+            status: 'READY' | 'PICKED_UP';
+            delivery_lat: number;
+            delivery_lng: number;
+            rest_lat: number;
+            rest_lng: number;
+          }>(
+            `SELECT o.status, o.delivery_lat, o.delivery_lng, r.lat AS rest_lat, r.lng AS rest_lng
+             FROM orders o
+             JOIN restaurants r ON r.id = o.restaurant_id
+             WHERE o.rider_id = $1 AND o.status IN ('READY', 'PICKED_UP')`,
+            [candidate.riderId],
+          );
+
+          if (activeOrdersRes.rows.length !== 1) {
+            continue;
+          }
+          const activeOrd = activeOrdersRes.rows[0];
+          const riderMeta = await this.redis.hgetall(REDIS_KEYS.riderMeta(candidate.riderId));
+          const riderPt =
+            riderMeta.lat && riderMeta.lng
+              ? { lat: Number(riderMeta.lat), lng: Number(riderMeta.lng) }
+              : null;
+          const speedKmh = Number(riderMeta.speed_kmh || DEFAULT_SPEED_KMH);
+
+          const batchCheck = evaluateBatchDetour({
+            activeOrderStatus: activeOrd.status,
+            activeRestaurant: { lat: activeOrd.rest_lat, lng: activeOrd.rest_lng },
+            activeCustomer: { lat: activeOrd.delivery_lat, lng: activeOrd.delivery_lng },
+            newRestaurant: { lat: pre.lat, lng: pre.lng },
+            riderLocation: riderPt,
+            speedKmh,
+            maxPickupKm: this.options.batchMaxPickupKm ?? 1.5,
+            maxDetourMinutes: this.options.batchMaxDetourMinutes ?? 5,
+          });
+          if (!batchCheck.eligible) {
+            continue;
+          }
+          isBatched = true;
+          detourMinutes = batchCheck.detour_minutes;
+        }
+
         const reserveRes = await client.query<{ id: string }>(
           `UPDATE riders
            SET pending_offers = pending_offers + 1
@@ -216,7 +304,7 @@ export class DispatchService {
             `INSERT INTO dispatch_offers (
                id, order_id, rider_id, status, round, distance_km, is_batched, expires_at
              )
-             VALUES ($1, $2, $3, 'PENDING', $4, $5, false, now() + ($6 * interval '1 millisecond'))`,
+             VALUES ($1, $2, $3, 'PENDING', $4, $5, $7, now() + ($6 * interval '1 millisecond'))`,
             [
               offerId,
               orderId,
@@ -224,6 +312,7 @@ export class DispatchService {
               chosenRound,
               Number(candidate.distanceKm.toFixed(3)),
               this.options.offerTtlMs,
+              isBatched,
             ],
           );
         } catch (err: unknown) {
@@ -254,6 +343,8 @@ export class DispatchService {
               round: chosenRound,
               distance_km: Number(candidate.distanceKm.toFixed(3)),
               radius_km: radiusKm,
+              is_batched: isBatched,
+              detour_minutes: detourMinutes,
             }),
           ],
         );
@@ -262,6 +353,8 @@ export class DispatchService {
           created: true,
           offer_id: offerId,
           rider_id: candidate.riderId,
+          is_batched: isBatched,
+          detour_minutes: detourMinutes,
         } as DispatchResult;
       }
 

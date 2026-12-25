@@ -34,9 +34,16 @@ const envSchema = z.object({
   DISPATCH_SWEEPER_INTERVAL_MS: z.coerce.number().int().positive().default(5000),
   DISPATCH_NO_RIDER_BASE_DELAY_MS: z.coerce.number().int().positive().default(1500),
   DISPATCH_MAX_BACKOFF_MS: z.coerce.number().int().positive().default(15000),
+  BATCH_MAX_PICKUP_KM: z.coerce.number().positive().default(1.5),
+  BATCH_MAX_DETOUR_MINUTES: z.coerce.number().positive().default(5),
   RIDER_STALE_SECONDS: z.coerce.number().int().positive().default(60),
   RIDER_STALE_MS: z.coerce.number().int().positive().optional(),
   SSE_HEARTBEAT_INTERVAL_MS: z.coerce.number().int().positive().default(15000),
+
+  RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60000),
+  RATE_LIMIT_LOGIN_MAX: z.coerce.number().int().positive().default(30),
+  RATE_LIMIT_SUPPORT_MAX: z.coerce.number().int().positive().default(60),
+  RATE_LIMIT_PUBLIC_MAX: z.coerce.number().int().positive().default(180),
 
   LLM_API_KEY: z.string().optional().default(''),
   LLM_BASE_URL: z.string().default('https://api.openai.com/v1'),

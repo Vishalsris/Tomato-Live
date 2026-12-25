@@ -2,6 +2,7 @@ import type { Redis } from 'ioredis';
 import type { Pool } from 'pg';
 import { REDIS_KEYS } from '../../redis/client.js';
 import { clampSpeedKmh, DEFAULT_SPEED_KMH, roadDistanceKm, travelMinutes } from '../../shared/geo.js';
+import { evaluateBatchDetour } from '../dispatch/batching.js';
 import type { OrderStatus } from '../orders/orders.service.js';
 
 export interface RiderLivePosition {
@@ -160,8 +161,42 @@ export class EtaService {
       }
     }
 
-    // Brief formula: remaining prep + rider to restaurant + pickup wait + restaurant to customer (+ batched detour)
-    const batchedDetourMin = 0;
+    // Brief formula: remaining prep + rider to restaurant + pickup wait + restaurant to customer + batched stop detour
+    let batchedDetourMin = 0;
+    if (row.rider_id && (row.status === 'READY' || row.status === 'PICKED_UP')) {
+      const siblingRes = await this.db.query<{
+        id: string;
+        status: 'READY' | 'PICKED_UP';
+        delivery_lat: number;
+        delivery_lng: number;
+        restaurant_lat: number;
+        restaurant_lng: number;
+      }>(
+        `SELECT o.id, o.status, o.delivery_lat, o.delivery_lng, r.lat AS restaurant_lat, r.lng AS restaurant_lng
+         FROM orders o
+         JOIN restaurants r ON r.id = o.restaurant_id
+         WHERE o.rider_id = $1
+           AND o.id <> $2
+           AND o.status IN ('READY', 'PICKED_UP')
+         LIMIT 1`,
+        [row.rider_id, row.id],
+      );
+      const sibling = siblingRes.rows[0];
+      if (sibling) {
+        const check = evaluateBatchDetour({
+          activeOrderStatus: row.status,
+          activeRestaurant: restaurantPt,
+          activeCustomer: customerPt,
+          newRestaurant: { lat: sibling.restaurant_lat, lng: sibling.restaurant_lng },
+          riderLocation: riderPos ? { lat: riderPos.lat, lng: riderPos.lng } : null,
+          speedKmh,
+          maxPickupKm: Number.POSITIVE_INFINITY,
+          maxDetourMinutes: Number.POSITIVE_INFINITY,
+        });
+        batchedDetourMin = check.detour_minutes;
+      }
+    }
+
     const totalMinutes =
       remainingPrepMin + riderToRestaurantMin + pickupWaitMin + restToCustomerMin + batchedDetourMin;
     const roundedMin = Number(totalMinutes.toFixed(1));

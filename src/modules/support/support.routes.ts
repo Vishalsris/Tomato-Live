@@ -1,4 +1,4 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, preHandlerAsyncHookHandler } from 'fastify';
 import { z } from 'zod';
 import { AppError } from '../../shared/errors.js';
 import type { AuthService } from '../auth/auth.service.js';
@@ -14,16 +14,25 @@ const orderParamSchema = z.object({
   id: z.string().uuid(),
 });
 
+export interface SupportRoutesOptions {
+  supportRateLimit?: preHandlerAsyncHookHandler;
+}
+
 export async function registerSupportRoutes(
   app: FastifyInstance,
   supportService: SupportService,
   supportTools: SupportTools,
   authService: AuthService,
+  options: SupportRoutesOptions = {},
 ): Promise<void> {
+  const askPreHandlers = options.supportRateLimit
+    ? [authService.authenticate(), options.supportRateLimit]
+    : [authService.authenticate()];
+
   app.post(
     '/api/support/ask',
     {
-      preHandler: [authService.authenticate()],
+      preHandler: askPreHandlers,
       schema: {
         tags: ['support'],
         summary: 'Ask AI support using read-only user-scoped tools with template fallback',

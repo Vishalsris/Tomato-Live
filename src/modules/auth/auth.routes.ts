@@ -1,4 +1,4 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, preHandlerAsyncHookHandler } from 'fastify';
 import { z } from 'zod';
 import type { AuthService } from './auth.service.js';
 
@@ -13,10 +13,21 @@ const registerSchema = z.object({
   name: z.string().min(1).max(100),
 });
 
-export async function registerAuthRoutes(app: FastifyInstance, authService: AuthService): Promise<void> {
+export interface AuthRoutesOptions {
+  loginRateLimit?: preHandlerAsyncHookHandler;
+}
+
+export async function registerAuthRoutes(
+  app: FastifyInstance,
+  authService: AuthService,
+  options: AuthRoutesOptions = {},
+): Promise<void> {
+  const loginPreHandlers = options.loginRateLimit ? [options.loginRateLimit] : [];
+
   app.post(
     '/api/auth/login',
     {
+      preHandler: loginPreHandlers,
       schema: {
         tags: ['auth'],
         summary: 'Sign in with email and password',
@@ -32,6 +43,7 @@ export async function registerAuthRoutes(app: FastifyInstance, authService: Auth
   app.post(
     '/api/auth/register',
     {
+      preHandler: loginPreHandlers,
       schema: {
         tags: ['auth'],
         summary: 'Register a customer account',
