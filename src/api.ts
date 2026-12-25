@@ -1,5 +1,9 @@
+import { existsSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import Fastify, { type FastifyInstance } from 'fastify';
 import cors from '@fastify/cors';
+import fastifyStatic from '@fastify/static';
 import swagger from '@fastify/swagger';
 import swaggerUi from '@fastify/swagger-ui';
 import type { Pool } from 'pg';
@@ -28,6 +32,9 @@ import { registerTrackingRoutes } from './modules/tracking/tracking.routes.js';
 import { SupportTools } from './modules/support/support.tools.js';
 import { SupportService } from './modules/support/support.service.js';
 import { registerSupportRoutes } from './modules/support/support.routes.js';
+import { registerOpsRoutes } from './modules/eval/ops.routes.js';
+
+const __apiDirname = dirname(fileURLToPath(import.meta.url));
 
 export interface BuildAppDeps {
   db: Pool;
@@ -134,6 +141,7 @@ export async function buildApp(deps: BuildAppDeps): Promise<BuiltApp> {
   const authService = new AuthService(deps.db, cfg.JWT_SECRET, cfg.JWT_EXPIRES_IN);
   const locationsService = new LocationsService(deps.redis, {
     onLocationUpdated: async (snapshot) => {
+      await pubsub.publish(REDIS_KEYS.opsEventsChannel, 'rider_location', snapshot);
       const orderIds = await etaService.getActiveOrderIdsForRider(snapshot.rider_id);
       if (orderIds.length === 0) return;
       await Promise.all(
@@ -199,6 +207,11 @@ export async function buildApp(deps: BuildAppDeps): Promise<BuiltApp> {
           rider_id: event.rider_id,
           offer_id: event.offer_id,
         });
+        await pubsub.publish(REDIS_KEYS.opsEventsChannel, 'status', {
+          order_id: event.order_id,
+          status: 'READY',
+          rider_id: event.rider_id,
+        });
         const eta = await etaService.computeOrderEta(event.order_id);
         if (eta) {
           await pubsub.publish(channel, 'eta', eta);
@@ -218,12 +231,19 @@ export async function buildApp(deps: BuildAppDeps): Promise<BuiltApp> {
     },
     onOrderChanged: async (orderId, event) => {
       const channel = REDIS_KEYS.orderEventsChannel(orderId);
-      await pubsub.publish(channel, 'status', {
+      const statusPayload = {
         order_id: orderId,
         status: event.order.status,
         payment_status: event.order.payment_status,
         rider_id: event.order.rider_id,
         order: event.order,
+      };
+      await pubsub.publish(channel, 'status', statusPayload);
+      await pubsub.publish(REDIS_KEYS.opsEventsChannel, 'status', {
+        order_id: orderId,
+        status: event.order.status,
+        payment_status: event.order.payment_status,
+        rider_id: event.order.rider_id,
       });
       const eta = await etaService.computeOrderEta(orderId);
       if (eta) {
@@ -273,7 +293,46 @@ export async function buildApp(deps: BuildAppDeps): Promise<BuiltApp> {
     heartbeatIntervalMs: cfg.SSE_HEARTBEAT_INTERVAL_MS,
   });
   await registerSupportRoutes(app, supportService, supportTools, authService, { supportRateLimit });
+  await registerOpsRoutes(app, {
+    db: deps.db,
+    redis: deps.redis,
+    authService,
+    ordersService,
+    paymentsService,
+    dispatchService,
+    pubsub,
+    demoRushEnabled: cfg.DEMO_RUSH_ENABLED,
+    heartbeatIntervalMs: cfg.SSE_HEARTBEAT_INTERVAL_MS,
+  });
   await registerEvalRoutes(app, evalService, { evalEnabled: cfg.EVAL_ENABLED });
+
+  // Serve built React + Vite frontend from dist/public (when present)
+  const publicDir = resolve(__apiDirname, 'public');
+  if (existsSync(publicDir)) {
+    await app.register(fastifyStatic, {
+      root: publicDir,
+      prefix: '/',
+      wildcard: false,
+    });
+    app.setNotFoundHandler((req, reply) => {
+      const cleanUrl = req.url.split('?')[0];
+      if (
+        req.method === 'GET' &&
+        !cleanUrl.startsWith('/api/') &&
+        cleanUrl !== '/api' &&
+        !cleanUrl.startsWith('/docs')
+      ) {
+        return reply.sendFile('index.html');
+      }
+      return reply.code(404).send({
+        error: {
+          code: 'NOT_FOUND',
+          message: `Route ${req.method} ${cleanUrl} not found`,
+          details: null,
+        },
+      });
+    });
+  }
 
   app.addHook('onClose', async () => {
     await pubsub.close();

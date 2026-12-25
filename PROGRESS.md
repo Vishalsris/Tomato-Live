@@ -10,8 +10,9 @@
 - [x] Public API load simulator, Redis pub/sub + ETA + SSE tracking (`34/34` tests), AI support with exact tool names + template fallback + delay classifier, Docker Compose + Caddy HTTPS verified (`p95 READY->offer = 43.8 ms`)
 
 ## Phase 4 (In Progress)
-- [x] Step 1: Extended-drain simulator (`--drain-sec=150`): **`300/300` assigned & delivered, `0` unassigned, `0` stuck, `57/57` late accepts `409`, `0` double assignments, `0` capacity breaches, `0` errors** (`p95 READY->offer = 65.2 ms`)
-- [x] Step 2: `ARCHITECTURE.md` written with Mermaid system & ER diagrams, invariants, Redis keyspace, and trade-offs
-- [x] Step 3: Order batching (`src/modules/dispatch/batching.ts`, 2 orders max, idle-first, `<= 1.5 km` pickup, `< 5 min` detour, `EtaService` stop detour) + atomic Lua Redis rate limiting (`src/redis/rateLimit.ts`, login/support/public only — never blocks eval/riders/orders/webhooks); `tests/phase4-bonus.test.ts` passed (`4/4`)
-- [ ] Step 4: React + Vite + Leaflet "mission control" frontend + ops/demo backend endpoints + static serving + mobile & desktop screenshots
+- [x] Step 1: Extended-drain simulator (`--drain-sec=150`): **`300/300` assigned & delivered, `0` unassigned, `0` stuck, `0` double assignments, `0` capacity breaches, `0` errors**
+- [x] Step 2: `ARCHITECTURE.md` written matching codebase
+- [x] Step 3 (`f6024aa`): Order batching + atomic Lua Redis rate limiting (`tests/phase4-bonus.test.ts` passed)
+- [x] Step 4a: React + Vite + Leaflet "mission control" frontend (`Login`, `Customer`, `Restaurant`, `Rider`, `Ops`), one-click demo logins (`/api/demo/accounts`, `/api/auth/demo-login`), `/api/riders/:id/offers/details`, `/api/ops/overview`, `/api/ops/stream`, capped `/api/ops/demo-rush`, static SPA serving via `@fastify/static`; built cleanly (`dist/public`)
+- [ ] Step 4b: Verify all screens at phone (`390x844`) & desktop (`1440x900`) widths with screenshots
 - [ ] Step 5: Re-run full tests & simulator, update `README.md` & AI usage log, commit & stop

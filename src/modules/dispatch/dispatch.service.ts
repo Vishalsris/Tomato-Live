@@ -406,6 +406,56 @@ export class DispatchService {
     };
   }
 
+  async getRiderOfferDetails(user: AuthUser, riderId: string) {
+    if (user.role !== 'admin' && (user.role !== 'rider' || user.id !== riderId)) {
+      throw new AppError(403, 'FORBIDDEN', 'You can only view your own offers');
+    }
+    const res = await this.db.query<{
+      id: string;
+      order_id: string;
+      distance_km: number;
+      is_batched: boolean;
+      expires_at: Date;
+      created_at: Date;
+      total_cents: number;
+      restaurant_name: string;
+      restaurant_lat: number;
+      restaurant_lng: number;
+      delivery_lat: number;
+      delivery_lng: number;
+    }>(
+      `SELECT
+         d.id, d.order_id, d.distance_km, d.is_batched, d.expires_at, d.created_at,
+         o.total_cents,
+         r.name AS restaurant_name, r.lat AS restaurant_lat, r.lng AS restaurant_lng,
+         o.delivery_lat, o.delivery_lng
+       FROM dispatch_offers d
+       JOIN orders o ON o.id = d.order_id
+       JOIN restaurants r ON r.id = o.restaurant_id
+       WHERE d.rider_id = $1
+         AND d.status = 'PENDING'
+         AND d.expires_at > now()
+       ORDER BY d.created_at DESC`,
+      [riderId],
+    );
+    return {
+      offers: res.rows.map((r) => ({
+        offer_id: r.id,
+        order_id: r.order_id,
+        distance_km: Number(r.distance_km),
+        is_batched: r.is_batched,
+        expires_at: r.expires_at.toISOString(),
+        created_at: r.created_at.toISOString(),
+        total: Number((r.total_cents / 100).toFixed(2)),
+        restaurant_name: r.restaurant_name,
+        restaurant_lat: r.restaurant_lat,
+        restaurant_lng: r.restaurant_lng,
+        delivery_lat: r.delivery_lat,
+        delivery_lng: r.delivery_lng,
+      })),
+    };
+  }
+
   async acceptOffer(user: AuthUser, riderId: string, offerId: string): Promise<OfferActionResult> {
     if (user.role !== 'rider' || user.id !== riderId) {
       throw new AppError(403, 'FORBIDDEN', 'Only the offered rider can accept this offer');

@@ -5,7 +5,9 @@ COPY package*.json ./
 RUN npm ci
 
 COPY tsconfig.server.json ./
+COPY vite.config.ts ./
 COPY src ./src
+COPY web ./web
 RUN npm run build
 
 FROM node:22-alpine AS runner

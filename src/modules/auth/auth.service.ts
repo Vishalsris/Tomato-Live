@@ -128,6 +128,51 @@ export class AuthService {
     return { token, user };
   }
 
+  async listDemoAccounts(): Promise<Array<{ id: string; email: string; name: string; role: UserRole }>> {
+    const res = await this.db.query<{ id: string; email: string; name: string; role: UserRole }>(
+      `SELECT id, email, name, role
+       FROM users
+       WHERE is_demo = true
+       ORDER BY CASE role
+         WHEN 'customer' THEN 1
+         WHEN 'restaurant' THEN 2
+         WHEN 'rider' THEN 3
+         WHEN 'admin' THEN 4
+       END, name ASC`,
+    );
+    return res.rows;
+  }
+
+  async demoLogin(email: string): Promise<{ token: string; user: AuthUser }> {
+    const res = await this.db.query<{
+      id: string;
+      email: string;
+      name: string;
+      role: UserRole;
+      is_eval: boolean;
+      is_demo: boolean;
+    }>(
+      `SELECT id, email, name, role, is_eval, is_demo
+       FROM users
+       WHERE email = $1 AND is_demo = true`,
+      [email.trim().toLowerCase()],
+    );
+    const row = res.rows[0];
+    if (!row) {
+      throw new AppError(404, 'DEMO_ACCOUNT_NOT_FOUND', 'Demo account not found');
+    }
+    const user: AuthUser = {
+      id: row.id,
+      role: row.role,
+      name: row.name,
+      email: row.email,
+      isEval: row.is_eval,
+      isDemo: row.is_demo,
+    };
+    const token = await this.signToken(user);
+    return { token, user };
+  }
+
   async registerCustomer(input: {
     email: string;
     password: string;

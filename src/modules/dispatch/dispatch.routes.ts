@@ -34,6 +34,23 @@ export async function registerDispatchRoutes(
     },
   );
 
+  app.get(
+    '/api/riders/:id/offers/details',
+    {
+      preHandler: [authService.authenticate()],
+      schema: {
+        tags: ['dispatch'],
+        summary: 'List pending offers with UI metadata (separate from exact contract /offers endpoint)',
+        security: [{ bearerAuth: [] }],
+      },
+    },
+    async (req, reply) => {
+      const { id } = riderParamSchema.parse(req.params);
+      const result = await dispatchService.getRiderOfferDetails(req.authUser!, id);
+      return reply.code(200).send(result);
+    },
+  );
+
   app.post(
     '/api/riders/:id/offers/:offerId/accept',
     {

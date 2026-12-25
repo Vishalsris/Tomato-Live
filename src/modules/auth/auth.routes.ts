@@ -57,6 +57,36 @@ export async function registerAuthRoutes(
   );
 
   app.get(
+    '/api/demo/accounts',
+    {
+      schema: {
+        tags: ['auth'],
+        summary: 'List seeded demo accounts for one-click demo login (no secrets exposed)',
+      },
+    },
+    async (_req, reply) => {
+      const accounts = await authService.listDemoAccounts();
+      return reply.code(200).send({ accounts });
+    },
+  );
+
+  app.post(
+    '/api/auth/demo-login',
+    {
+      preHandler: loginPreHandlers,
+      schema: {
+        tags: ['auth'],
+        summary: 'Issue JWT for a seeded is_demo=true account only',
+      },
+    },
+    async (req, reply) => {
+      const body = z.object({ email: z.string().email() }).parse(req.body);
+      const result = await authService.demoLogin(body.email);
+      return reply.code(200).send(result);
+    },
+  );
+
+  app.get(
     '/api/auth/me',
     {
       preHandler: [authService.authenticate()],
