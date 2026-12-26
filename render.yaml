@@ -32,21 +32,21 @@ services:
           name: tomato-live-redis
           property: connectionString
 
-      # Generated secrets (never committed; managed in Render)
+      # Secrets (never committed; entered manually in Render Dashboard)
       - key: JWT_SECRET
         generateValue: true
       - key: JWT_EXPIRES_IN
         value: 24h
       - key: PAYMENT_WEBHOOK_SECRET
-        generateValue: true
+        sync: false
       - key: DEMO_PASSWORD
-        generateValue: true
+        sync: false
 
-      # Feature flags (toggle in Render Dashboard when grading or running a demo)
+      # Feature flags (kept true so Blueprint syncs do not switch them off)
       - key: EVAL_ENABLED
-        value: "false"
+        value: "true"
       - key: DEMO_RUSH_ENABLED
-        value: "false"
+        value: "true"
 
       # Dispatch & tracking settings
       - key: DISPATCH_START_RADIUS_KM

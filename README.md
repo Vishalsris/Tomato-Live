@@ -41,7 +41,7 @@ Use the **one-click demo login buttons** on the login page (`GET /api/demo/accou
 | Rider | Karthik M / Priya S / Arjun V | `rider1@tomatolive.demo` .. `rider3@tomatolive.demo` |
 | Admin (Ops) | City Ops Admin | `admin@tomatolive.demo` |
 
-Password login uses the `DEMO_PASSWORD` set in your local `.env` when running `npm run seed`. Demo riders stay offline unless an admin starts a capped demo rush with `DEMO_RUSH_ENABLED=true`.
+Password login uses the `DEMO_PASSWORD` you choose — set it in your local `.env` before running `npm run seed`, or enter it in the Render Dashboard when deploying via `render.yaml` (`sync: false`, min 8 characters; seeded idempotently on startup). Note: the one-click demo buttons sign in strictly for `is_demo = true` accounts without exposing `DEMO_PASSWORD` in the browser bundle, and demo riders stay offline unless an admin starts a capped demo rush with `DEMO_RUSH_ENABLED=true`.
 
 ## Quick Start (Local Development)
 
