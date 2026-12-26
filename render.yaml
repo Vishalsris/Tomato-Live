@@ -1,0 +1,107 @@
+# Render Blueprint for Tomato Live (single region: singapore)
+# Deploy via Render Dashboard -> Blueprints -> Connect this repository.
+# Zero secrets are stored in this file: secrets use generateValue: true or sync: false.
+
+services:
+  - type: web
+    name: tomato-live
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    region: singapore
+    plan: starter
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: 0.0.0.0
+      - key: LOG_LEVEL
+        value: info
+      - key: RUN_WORKER
+        value: "true"
+
+      # Wired automatically to the managed Postgres and Key Value instances in this Blueprint
+      - key: DATABASE_URL
+        fromDatabase:
+          name: tomato-live-db
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: tomato-live-redis
+          property: connectionString
+
+      # Generated secrets (never committed; managed in Render)
+      - key: JWT_SECRET
+        generateValue: true
+      - key: JWT_EXPIRES_IN
+        value: 24h
+      - key: PAYMENT_WEBHOOK_SECRET
+        generateValue: true
+      - key: DEMO_PASSWORD
+        generateValue: true
+
+      # Feature flags (toggle in Render Dashboard when grading or running a demo)
+      - key: EVAL_ENABLED
+        value: "false"
+      - key: DEMO_RUSH_ENABLED
+        value: "false"
+
+      # Dispatch & tracking settings
+      - key: DISPATCH_START_RADIUS_KM
+        value: "3"
+      - key: DISPATCH_MAX_RADIUS_KM
+        value: "20"
+      - key: DISPATCH_RETRY_COOLDOWN_MS
+        value: "30000"
+      - key: DISPATCH_OFFER_TTL_SECONDS
+        value: "30"
+      - key: DISPATCH_SWEEPER_INTERVAL_MS
+        value: "5000"
+      - key: DISPATCH_NO_RIDER_BASE_DELAY_MS
+        value: "1500"
+      - key: DISPATCH_MAX_BACKOFF_MS
+        value: "15000"
+      - key: BATCH_MAX_PICKUP_KM
+        value: "1.5"
+      - key: BATCH_MAX_DETOUR_MINUTES
+        value: "5"
+      - key: RIDER_STALE_SECONDS
+        value: "60"
+      - key: SSE_HEARTBEAT_INTERVAL_MS
+        value: "15000"
+
+      # Rate limiting (login, support, and public catalog routes only)
+      - key: RATE_LIMIT_WINDOW_MS
+        value: "60000"
+      - key: RATE_LIMIT_LOGIN_MAX
+        value: "30"
+      - key: RATE_LIMIT_SUPPORT_MAX
+        value: "60"
+      - key: RATE_LIMIT_PUBLIC_MAX
+        value: "180"
+
+      # Optional AI Support LLM (enter LLM_API_KEY in Render Dashboard; falls back to template if blank)
+      - key: LLM_API_KEY
+        sync: false
+      - key: LLM_BASE_URL
+        value: https://api.openai.com/v1
+      - key: LLM_MODEL
+        value: gpt-4o-mini
+      - key: LLM_TIMEOUT_MS
+        value: "6000"
+
+  - type: keyvalue
+    name: tomato-live-redis
+    region: singapore
+    plan: starter
+    maxmemoryPolicy: noeviction
+    ipAllowList: [] # Private network access only (no public Redis exposure)
+
+databases:
+  - name: tomato-live-db
+    databaseName: tomato_live
+    user: tomato
+    region: singapore
+    plan: basic-256mb

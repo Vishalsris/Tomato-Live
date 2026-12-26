@@ -312,6 +312,7 @@ export async function registerOpsRoutes(
 
       reply.hijack();
       const rawRes = reply.raw;
+      rawRes.socket?.setNoDelay?.(true);
       rawRes.writeHead(200, {
         'Content-Type': 'text/event-stream; charset=utf-8',
         'Cache-Control': 'no-cache, no-transform',
