@@ -92,8 +92,20 @@ export class SupportTools {
     private readonly etaService: EtaService,
   ) {}
 
-  private canAccessOrder(user: AuthUser, order: Pick<OrderRow, 'customer_id' | 'restaurant_id' | 'rider_id'>): boolean {
-    if (user.role === 'admin') return true;
+  private async canAccessOrder(
+    user: AuthUser,
+    order: Pick<OrderRow, 'customer_id' | 'restaurant_id' | 'rider_id'>,
+  ): Promise<boolean> {
+    if (user.role === 'admin') {
+      if (user.isDemo) {
+        const demoCheck = await this.db.query<{ is_demo: boolean }>(
+          `SELECT (c.is_demo AND r.is_demo) AS is_demo FROM users c, users r WHERE c.id = $1 AND r.id = $2`,
+          [order.customer_id, order.restaurant_id],
+        );
+        return Boolean(demoCheck.rows[0]?.is_demo);
+      }
+      return true;
+    }
     if (user.role === 'customer' && order.customer_id === user.id) return true;
     if (user.role === 'restaurant' && order.restaurant_id === user.id) return true;
     if (user.role === 'rider' && order.rider_id === user.id) return true;
@@ -109,7 +121,7 @@ export class SupportTools {
     if (!order) {
       return { ok: false, error: 'ORDER_NOT_FOUND' };
     }
-    if (!this.canAccessOrder(user, order)) {
+    if (!(await this.canAccessOrder(user, order))) {
       return { ok: false, error: 'FORBIDDEN' };
     }
     return { ok: true, data: order };

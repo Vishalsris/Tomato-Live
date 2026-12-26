@@ -91,10 +91,14 @@ export class DispatchService {
       dispatch_round: number;
       lat: number;
       lng: number;
+      is_demo: boolean;
     }>(
-      `SELECT o.id, o.status, o.rider_id, o.restaurant_id, o.dispatch_round, r.lat, r.lng
+      `SELECT o.id, o.status, o.rider_id, o.restaurant_id, o.dispatch_round, r.lat, r.lng,
+              (cu.is_demo AND ru.is_demo) AS is_demo
        FROM orders o
        JOIN restaurants r ON r.id = o.restaurant_id
+       JOIN users cu ON cu.id = o.customer_id
+       JOIN users ru ON ru.id = o.restaurant_id
        WHERE o.id = $1`,
       [orderId],
     );
@@ -182,22 +186,27 @@ export class DispatchService {
     }
 
     // Prefer idle riders (active_load === 0) before batching onto busy riders (active_load === 1), nearest-first within each group
+    // Also strictly isolate demo riders to demo orders so demo data can never intercept eval orders.
     const loadRes = await this.db.query<{
       id: string;
       active_load: number;
       pending_offers: number;
       capacity: number;
+      is_demo: boolean;
     }>(
-      `SELECT id, active_load, pending_offers, capacity
-       FROM riders
-       WHERE id = ANY($1::uuid[])`,
+      `SELECT r.id, r.active_load, r.pending_offers, r.capacity, u.is_demo
+       FROM riders r
+       JOIN users u ON u.id = r.id
+       WHERE r.id = ANY($1::uuid[])`,
       [eligible.map((c) => c.riderId)],
     );
     const loadMap = new Map(loadRes.rows.map((r) => [r.id, r]));
     const prioritized = [...eligible]
       .filter((c) => {
         const info = loadMap.get(c.riderId);
-        return info ? info.active_load + info.pending_offers < info.capacity && info.active_load < 2 : false;
+        if (!info) return false;
+        if (info.is_demo !== pre.is_demo) return false;
+        return info.active_load + info.pending_offers < info.capacity && info.active_load < 2;
       })
       .sort((a, b) => {
         const la = loadMap.get(a.riderId)?.active_load ?? 0;
@@ -387,6 +396,12 @@ export class DispatchService {
     if (user.role !== 'admin' && (user.role !== 'rider' || user.id !== riderId)) {
       throw new AppError(403, 'FORBIDDEN', 'You can only view your own offers');
     }
+    if (user.role === 'admin' && user.isDemo) {
+      const check = await this.db.query<{ is_demo: boolean }>(`SELECT is_demo FROM users WHERE id = $1`, [riderId]);
+      if (!check.rows[0]?.is_demo) {
+        throw new AppError(403, 'FORBIDDEN', 'Demo admin cannot access non-demo riders');
+      }
+    }
 
     const res = await this.db.query<{ id: string; order_id: string }>(
       `SELECT id, order_id
@@ -409,6 +424,12 @@ export class DispatchService {
   async getRiderOfferDetails(user: AuthUser, riderId: string) {
     if (user.role !== 'admin' && (user.role !== 'rider' || user.id !== riderId)) {
       throw new AppError(403, 'FORBIDDEN', 'You can only view your own offers');
+    }
+    if (user.role === 'admin' && user.isDemo) {
+      const check = await this.db.query<{ is_demo: boolean }>(`SELECT is_demo FROM users WHERE id = $1`, [riderId]);
+      if (!check.rows[0]?.is_demo) {
+        throw new AppError(403, 'FORBIDDEN', 'Demo admin cannot access non-demo riders');
+      }
     }
     const res = await this.db.query<{
       id: string;

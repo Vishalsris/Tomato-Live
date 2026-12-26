@@ -56,7 +56,17 @@ export class SupportService {
     user: AuthUser,
     input: { question: string; order_id?: string },
   ): Promise<SupportResponse> {
-    const candidateOrderId = input.order_id ?? this.extractFirstUuid(input.question);
+    const referencedUuids = this.extractAllUuids(input.question);
+    // Check EVERY UUID referenced in the question so a multi-UUID probe cannot slip past ownership checks
+    for (const refId of referencedUuids) {
+      if (refId === input.order_id) continue;
+      const probe = await this.tools.get_order(user, refId);
+      if (!probe.ok && probe.error === 'FORBIDDEN') {
+        throw new AppError(403, 'FORBIDDEN', 'You do not have permission to access this order');
+      }
+    }
+
+    const candidateOrderId = input.order_id ?? referencedUuids[0];
     const toolsUsed: SupportToolName[] = [];
     const facts: SupportFacts = { has_data: false };
 
@@ -136,9 +146,8 @@ export class SupportService {
     }
   }
 
-  private extractFirstUuid(text: string): string | undefined {
-    const match = text.match(UUID_IN_TEXT_RE);
-    return match?.[0];
+  private extractAllUuids(text: string): string[] {
+    return Array.from(new Set(text.match(UUID_IN_TEXT_RE) ?? []));
   }
 
   private buildTemplateAnswer(user: AuthUser, _question: string, facts: SupportFacts): string {

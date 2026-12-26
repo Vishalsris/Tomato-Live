@@ -193,6 +193,15 @@ export class PaymentsService {
     if (user.role !== 'admin' && (user.role !== 'customer' || order.customer_id !== user.id)) {
       throw new AppError(403, 'FORBIDDEN', 'Only the order customer or admin can pay this order');
     }
+    if (user.role === 'admin' && user.isDemo) {
+      const demoCheck = await this.db.query<{ is_demo: boolean }>(
+        `SELECT (c.is_demo AND r.is_demo) AS is_demo FROM users c, users r WHERE c.id = $1 AND r.id = $2`,
+        [order.customer_id, order.restaurant_id],
+      );
+      if (!demoCheck.rows[0]?.is_demo) {
+        throw new AppError(403, 'FORBIDDEN', 'Demo admin cannot pay non-demo orders');
+      }
+    }
 
     const eventId = `pay_${randomUUID()}`;
     const amount = fromCents(order.total_cents);

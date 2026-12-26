@@ -333,8 +333,8 @@ describe('Phase 2: Rider Locations & Payment Webhooks', () => {
       id: DEMO_IDS.admin,
       role: 'admin',
       name: 'Admin',
-      email: 'admin@tomatolive.demo',
-      isDemo: true,
+      email: 'admin@tomatolive.internal',
+      isDemo: false,
     });
 
     await ctx.app.inject({

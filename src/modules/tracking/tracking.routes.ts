@@ -46,8 +46,16 @@ export async function registerTrackingRoutes(
         throw new AppError(404, 'ORDER_NOT_FOUND', 'Order not found');
       }
 
-      // Brief: Only the order's customer or an admin may subscribe.
-      if (user.role !== 'admin' && !(user.role === 'customer' && order.customer_id === user.id)) {
+      // Brief: Only the order's customer or an admin may subscribe. Demo admins are scoped to demo orders only.
+      if (user.role === 'admin' && user.isDemo) {
+        const demoCheck = await deps.db.query<{ is_demo: boolean }>(
+          `SELECT (c.is_demo AND r.is_demo) AS is_demo FROM users c, users r WHERE c.id = $1 AND r.id = $2`,
+          [order.customer_id, order.restaurant_id],
+        );
+        if (!demoCheck.rows[0]?.is_demo) {
+          throw new AppError(403, 'FORBIDDEN', 'Demo admin cannot track non-demo orders');
+        }
+      } else if (user.role !== 'admin' && !(user.role === 'customer' && order.customer_id === user.id)) {
         throw new AppError(403, 'FORBIDDEN', 'Only the order customer or an admin can track this order');
       }
 

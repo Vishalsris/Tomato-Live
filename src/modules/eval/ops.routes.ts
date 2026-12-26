@@ -31,6 +31,30 @@ export async function registerOpsRoutes(
 ): Promise<void> {
   let demoRushRunning = false;
   let demoRushCancelFlag = false;
+  let demoRushAbort: AbortController | null = null;
+  let demoRushPromise: Promise<void> | null = null;
+
+  const sleepAbortable = (ms: number, signal: AbortSignal) =>
+    new Promise<void>((resolve) => {
+      if (signal.aborted) return resolve();
+      const t = setTimeout(() => {
+        signal.removeEventListener('abort', onAbort);
+        resolve();
+      }, ms);
+      const onAbort = () => {
+        clearTimeout(t);
+        resolve();
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+
+  app.addHook('onClose', async () => {
+    demoRushCancelFlag = true;
+    demoRushAbort?.abort();
+    if (demoRushPromise) {
+      await demoRushPromise.catch(() => {});
+    }
+  });
 
   app.get(
     '/api/ops/overview',
@@ -47,14 +71,22 @@ export async function registerOpsRoutes(
         throw new AppError(403, 'FORBIDDEN', 'Admin access required');
       }
 
+      const isDemoAdmin = Boolean(req.authUser!.isDemo);
       const [restaurantsRes, ridersRes, ordersRes, pendingOffersRes, doubleAssignRes, capBreachRes, multiPendingRes] =
         await Promise.all([
           deps.db.query<{ id: string; name: string; lat: number; lng: number; is_open: boolean }>(
-            `SELECT r.id, r.name, r.lat, r.lng, r.is_open
-             FROM restaurants r
-             JOIN users u ON u.id = r.id
-             ORDER BY u.is_demo DESC, r.name ASC
-             LIMIT 30`,
+            isDemoAdmin
+              ? `SELECT r.id, r.name, r.lat, r.lng, r.is_open
+                 FROM restaurants r
+                 JOIN users u ON u.id = r.id
+                 WHERE u.is_demo = true
+                 ORDER BY r.name ASC
+                 LIMIT 30`
+              : `SELECT r.id, r.name, r.lat, r.lng, r.is_open
+                 FROM restaurants r
+                 JOIN users u ON u.id = r.id
+                 ORDER BY u.is_demo DESC, r.name ASC
+                 LIMIT 30`,
           ),
           deps.db.query<{
             id: string;
@@ -65,18 +97,34 @@ export async function registerOpsRoutes(
             is_online: boolean;
             is_demo: boolean;
           }>(
-            `SELECT ri.id, u.name, ri.capacity, ri.active_load, ri.pending_offers, ri.is_online, u.is_demo
-             FROM riders ri
-             JOIN users u ON u.id = ri.id
-             ORDER BY u.is_demo DESC, ri.active_load DESC, u.name ASC
-             LIMIT 100`,
+            isDemoAdmin
+              ? `SELECT ri.id, u.name, ri.capacity, ri.active_load, ri.pending_offers, ri.is_online, u.is_demo
+                 FROM riders ri
+                 JOIN users u ON u.id = ri.id
+                 WHERE u.is_demo = true
+                 ORDER BY ri.active_load DESC, u.name ASC
+                 LIMIT 100`
+              : `SELECT ri.id, u.name, ri.capacity, ri.active_load, ri.pending_offers, ri.is_online, u.is_demo
+                 FROM riders ri
+                 JOIN users u ON u.id = ri.id
+                 ORDER BY u.is_demo DESC, ri.active_load DESC, u.name ASC
+                 LIMIT 100`,
           ),
           deps.db.query<OrderRow & { restaurant_name: string; rest_lat: number; rest_lng: number }>(
-            `SELECT o.*, r.name AS restaurant_name, r.lat AS rest_lat, r.lng AS rest_lng
-             FROM orders o
-             JOIN restaurants r ON r.id = o.restaurant_id
-             ORDER BY o.created_at DESC
-             LIMIT 60`,
+            isDemoAdmin
+              ? `SELECT o.*, r.name AS restaurant_name, r.lat AS rest_lat, r.lng AS rest_lng
+                 FROM orders o
+                 JOIN restaurants r ON r.id = o.restaurant_id
+                 JOIN users cu ON cu.id = o.customer_id
+                 JOIN users ru ON ru.id = o.restaurant_id
+                 WHERE cu.is_demo = true AND ru.is_demo = true
+                 ORDER BY o.created_at DESC
+                 LIMIT 60`
+              : `SELECT o.*, r.name AS restaurant_name, r.lat AS rest_lat, r.lng AS rest_lng
+                 FROM orders o
+                 JOIN restaurants r ON r.id = o.restaurant_id
+                 ORDER BY o.created_at DESC
+                 LIMIT 60`,
           ),
           deps.db.query<{
             id: string;
@@ -87,30 +135,69 @@ export async function registerOpsRoutes(
             rest_lat: number;
             rest_lng: number;
           }>(
-            `SELECT d.id, d.order_id, d.rider_id, d.is_batched, d.expires_at, r.lat AS rest_lat, r.lng AS rest_lng
-             FROM dispatch_offers d
-             JOIN orders o ON o.id = d.order_id
-             JOIN restaurants r ON r.id = o.restaurant_id
-             WHERE d.status = 'PENDING' AND d.expires_at > now()
-             ORDER BY d.created_at DESC
-             LIMIT 50`,
+            isDemoAdmin
+              ? `SELECT d.id, d.order_id, d.rider_id, d.is_batched, d.expires_at, r.lat AS rest_lat, r.lng AS rest_lng
+                 FROM dispatch_offers d
+                 JOIN orders o ON o.id = d.order_id
+                 JOIN restaurants r ON r.id = o.restaurant_id
+                 JOIN users cu ON cu.id = o.customer_id
+                 JOIN users ru ON ru.id = o.restaurant_id
+                 WHERE d.status = 'PENDING' AND d.expires_at > now() AND cu.is_demo = true AND ru.is_demo = true
+                 ORDER BY d.created_at DESC
+                 LIMIT 50`
+              : `SELECT d.id, d.order_id, d.rider_id, d.is_batched, d.expires_at, r.lat AS rest_lat, r.lng AS rest_lng
+                 FROM dispatch_offers d
+                 JOIN orders o ON o.id = d.order_id
+                 JOIN restaurants r ON r.id = o.restaurant_id
+                 WHERE d.status = 'PENDING' AND d.expires_at > now()
+                 ORDER BY d.created_at DESC
+                 LIMIT 50`,
           ),
           deps.db.query<{ cnt: number }>(
-            `SELECT COUNT(*)::int AS cnt FROM (
-               SELECT order_id FROM dispatch_offers WHERE status = 'ACCEPTED' GROUP BY order_id HAVING COUNT(*) > 1
-               UNION
-               SELECT order_id FROM order_events WHERE event_type = 'RIDER_ASSIGNED' GROUP BY order_id HAVING COUNT(*) > 1
-             ) d`,
+            isDemoAdmin
+              ? `SELECT COUNT(*)::int AS cnt FROM (
+                   SELECT d.order_id FROM dispatch_offers d
+                     JOIN orders o ON o.id = d.order_id
+                     JOIN users cu ON cu.id = o.customer_id
+                     JOIN users ru ON ru.id = o.restaurant_id
+                     WHERE d.status = 'ACCEPTED' AND cu.is_demo = true AND ru.is_demo = true
+                     GROUP BY d.order_id HAVING COUNT(*) > 1
+                   UNION
+                   SELECT e.order_id FROM order_events e
+                     JOIN orders o ON o.id = e.order_id
+                     JOIN users cu ON cu.id = o.customer_id
+                     JOIN users ru ON ru.id = o.restaurant_id
+                     WHERE e.event_type = 'RIDER_ASSIGNED' AND cu.is_demo = true AND ru.is_demo = true
+                     GROUP BY e.order_id HAVING COUNT(*) > 1
+                 ) d`
+              : `SELECT COUNT(*)::int AS cnt FROM (
+                   SELECT order_id FROM dispatch_offers WHERE status = 'ACCEPTED' GROUP BY order_id HAVING COUNT(*) > 1
+                   UNION
+                   SELECT order_id FROM order_events WHERE event_type = 'RIDER_ASSIGNED' GROUP BY order_id HAVING COUNT(*) > 1
+                 ) d`,
           ),
           deps.db.query<{ cnt: number }>(
-            `SELECT COUNT(*)::int AS cnt
-             FROM riders
-             WHERE active_load < 0 OR pending_offers < 0 OR active_load + pending_offers > capacity`,
+            isDemoAdmin
+              ? `SELECT COUNT(*)::int AS cnt
+                 FROM riders ri JOIN users u ON u.id = ri.id
+                 WHERE u.is_demo = true AND (ri.active_load < 0 OR ri.pending_offers < 0 OR ri.active_load + ri.pending_offers > ri.capacity)`
+              : `SELECT COUNT(*)::int AS cnt
+                 FROM riders
+                 WHERE active_load < 0 OR pending_offers < 0 OR active_load + pending_offers > capacity`,
           ),
           deps.db.query<{ cnt: number }>(
-            `SELECT COUNT(*)::int AS cnt FROM (
-               SELECT order_id FROM dispatch_offers WHERE status = 'PENDING' GROUP BY order_id HAVING COUNT(*) > 1
-             ) p`,
+            isDemoAdmin
+              ? `SELECT COUNT(*)::int AS cnt FROM (
+                   SELECT d.order_id FROM dispatch_offers d
+                     JOIN orders o ON o.id = d.order_id
+                     JOIN users cu ON cu.id = o.customer_id
+                     JOIN users ru ON ru.id = o.restaurant_id
+                     WHERE d.status = 'PENDING' AND cu.is_demo = true AND ru.is_demo = true
+                     GROUP BY d.order_id HAVING COUNT(*) > 1
+                 ) p`
+              : `SELECT COUNT(*)::int AS cnt FROM (
+                   SELECT order_id FROM dispatch_offers WHERE status = 'PENDING' GROUP BY order_id HAVING COUNT(*) > 1
+                 ) p`,
           ),
         ]);
 
@@ -239,7 +326,12 @@ export async function registerOpsRoutes(
         }
       };
 
+      const isDemoAdmin = Boolean(req.authUser!.isDemo);
       const unsub = await deps.pubsub.subscribe(REDIS_KEYS.opsEventsChannel, (msg) => {
+        if (isDemoAdmin) {
+          const payload = msg.data as { is_demo?: boolean } | null;
+          if (!payload?.is_demo) return;
+        }
         safeWrite(`event: ${msg.type}\ndata: ${JSON.stringify(msg.data)}\n\n`);
       });
 
@@ -284,9 +376,11 @@ export async function registerOpsRoutes(
       const body = z.object({ orders: z.number().int().min(1).max(DEMO_RUSH_MAX_ORDERS).default(4) }).parse(req.body ?? {});
       demoRushRunning = true;
       demoRushCancelFlag = false;
+      const controller = new AbortController();
+      demoRushAbort = controller;
 
       // Run asynchronously; demo riders are brought online ONLY during this rush and taken offline after!
-      void (async () => {
+      demoRushPromise = (async () => {
         const demoRidersRes = await deps.db.query<{ id: string; name: string; email: string }>(
           `SELECT u.id, u.name, u.email FROM users u JOIN riders r ON r.id = u.id WHERE u.is_demo = true`,
         );
@@ -349,18 +443,20 @@ export async function registerOpsRoutes(
 
             const restUser = { id: rest.id, role: 'restaurant' as const, name: rest.name, email: rest.email, isDemo: true };
             await deps.ordersService.updateOrderStatus(restUser, created.body.id, 'ACCEPTED');
-            await new Promise((r) => setTimeout(r, 1500));
+            await sleepAbortable(1500, controller.signal);
+            if (demoRushCancelFlag || controller.signal.aborted) break;
             await deps.ordersService.updateOrderStatus(restUser, created.body.id, 'READY');
             await deps.pubsub.publish(REDIS_KEYS.opsEventsChannel, 'pulse', {
               order_id: created.body.id,
               lat: rest.lat,
               lng: rest.lng,
+              is_demo: true,
               ts: new Date().toISOString(),
             });
-            await new Promise((r) => setTimeout(r, 1500));
+            await sleepAbortable(1500, controller.signal);
           }
           // Keep demo riders alive briefly for manual viewing/pickup, then take them offline
-          await new Promise((r) => setTimeout(r, 20_000));
+          await sleepAbortable(20_000, controller.signal);
         } catch {
           // Swallow background rush errors
         } finally {
@@ -372,6 +468,8 @@ export async function registerOpsRoutes(
           }
           await pipe.exec().catch(() => {});
           demoRushRunning = false;
+          demoRushAbort = null;
+          demoRushPromise = null;
         }
       })();
 
@@ -399,6 +497,7 @@ export async function registerOpsRoutes(
         throw new AppError(403, 'FORBIDDEN', 'Admin access required');
       }
       demoRushCancelFlag = true;
+      demoRushAbort?.abort();
       return reply.code(200).send({ stopping: true });
     },
   );

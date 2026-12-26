@@ -242,11 +242,20 @@ export async function buildApp(deps: BuildAppDeps): Promise<BuiltApp> {
         order: event.order,
       };
       await pubsub.publish(channel, 'status', statusPayload);
+      const demoCheck = await deps.db.query<{ is_demo: boolean }>(
+        `SELECT (c.is_demo AND r.is_demo) AS is_demo
+         FROM orders o
+         JOIN users c ON c.id = o.customer_id
+         JOIN users r ON r.id = o.restaurant_id
+         WHERE o.id = $1`,
+        [orderId],
+      );
       await pubsub.publish(REDIS_KEYS.opsEventsChannel, 'status', {
         order_id: orderId,
         status: event.order.status,
         payment_status: event.order.payment_status,
         rider_id: event.order.rider_id,
+        is_demo: Boolean(demoCheck.rows[0]?.is_demo),
       });
       const eta = await etaService.computeOrderEta(orderId);
       if (eta) {
@@ -295,6 +304,15 @@ export async function buildApp(deps: BuildAppDeps): Promise<BuiltApp> {
     pubsub,
     heartbeatIntervalMs: cfg.SSE_HEARTBEAT_INTERVAL_MS,
   });
+  // Register resource teardown BEFORE route plugins because Fastify executes onClose hooks in LIFO order.
+  // That ensures ops demo-rush cleanup drains cleanly before pubsub/queues close Redis.
+  app.addHook('onClose', async () => {
+    await pubsub.close();
+    if (ownsDispatchQueues) {
+      await dispatchQueues.close();
+    }
+  });
+
   await registerSupportRoutes(app, supportService, supportTools, authService, { supportRateLimit });
   await registerOpsRoutes(app, {
     db: deps.db,
@@ -335,13 +353,6 @@ export async function buildApp(deps: BuildAppDeps): Promise<BuiltApp> {
       });
     });
   }
-
-  app.addHook('onClose', async () => {
-    await pubsub.close();
-    if (ownsDispatchQueues) {
-      await dispatchQueues.close();
-    }
-  });
 
   return {
     app,

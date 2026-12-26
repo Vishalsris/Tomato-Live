@@ -93,8 +93,8 @@ describe('Phase 3: SSE Live Tracking & Dynamic ETA', () => {
       id: DEMO_IDS.admin,
       role: 'admin',
       name: 'Admin',
-      email: 'admin@tomatolive.demo',
-      isDemo: true,
+      email: 'admin@tomatolive.internal',
+      isDemo: false,
     });
   });
 

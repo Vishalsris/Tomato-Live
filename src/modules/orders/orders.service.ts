@@ -516,7 +516,7 @@ export class OrdersService {
     if (!order) {
       throw new AppError(404, 'ORDER_NOT_FOUND', 'Order not found');
     }
-    this.assertCanReadOrder(user, order);
+    await this.assertCanReadOrder(this.db, user, order);
 
     const eventsRes = await this.db.query<OrderEventRow>(
       `SELECT * FROM order_events WHERE order_id = $1 ORDER BY id ASC`,
@@ -528,9 +528,20 @@ export class OrdersService {
   async listOrders(user: AuthUser, limit = 50): Promise<OrderResponse[]> {
     const safeLimit = Math.min(200, Math.max(1, limit));
     let res;
-    if (user.role === 'admin') {
+    if (user.role === 'admin' && !user.isDemo) {
       res = await this.db.query<OrderRow>(
         `SELECT * FROM orders ORDER BY created_at DESC LIMIT $1`,
+        [safeLimit],
+      );
+    } else if (user.role === 'admin' && user.isDemo) {
+      res = await this.db.query<OrderRow>(
+        `SELECT o.*
+         FROM orders o
+         JOIN users c ON c.id = o.customer_id
+         JOIN users r ON r.id = o.restaurant_id
+         WHERE c.is_demo = true AND r.is_demo = true
+         ORDER BY o.created_at DESC
+         LIMIT $1`,
         [safeLimit],
       );
     } else if (user.role === 'customer') {
@@ -552,8 +563,23 @@ export class OrdersService {
     return res.rows.map((r) => serializeOrder(r));
   }
 
-  private assertCanReadOrder(user: AuthUser, order: OrderRow): void {
-    if (user.role === 'admin') return;
+  private async isDemoOrder(db: Pool | PoolClient, order: Pick<OrderRow, 'customer_id' | 'restaurant_id'>): Promise<boolean> {
+    const check = await db.query<{ is_demo: boolean }>(
+      `SELECT (c.is_demo AND r.is_demo) AS is_demo
+       FROM users c, users r
+       WHERE c.id = $1 AND r.id = $2`,
+      [order.customer_id, order.restaurant_id],
+    );
+    return Boolean(check.rows[0]?.is_demo);
+  }
+
+  private async assertCanReadOrder(db: Pool | PoolClient, user: AuthUser, order: OrderRow): Promise<void> {
+    if (user.role === 'admin') {
+      if (user.isDemo && !(await this.isDemoOrder(db, order))) {
+        throw new AppError(403, 'FORBIDDEN', 'Demo admin cannot access non-demo orders');
+      }
+      return;
+    }
     if (user.role === 'customer' && order.customer_id === user.id) return;
     if (user.role === 'restaurant' && order.restaurant_id === user.id) return;
     if (user.role === 'rider' && order.rider_id === user.id) return;
@@ -579,6 +605,9 @@ export class OrdersService {
       const order = orderRes.rows[0];
       if (!order) {
         throw new AppError(404, 'ORDER_NOT_FOUND', 'Order not found');
+      }
+      if (user.role === 'admin' && user.isDemo && !(await this.isDemoOrder(client, order))) {
+        throw new AppError(403, 'FORBIDDEN', 'Demo admin cannot modify non-demo orders');
       }
 
       if (nextStatus === 'CANCELLED') {

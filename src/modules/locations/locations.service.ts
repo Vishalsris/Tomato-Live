@@ -36,6 +36,9 @@ export class LocationsService {
     if (user.role !== 'admin' && (user.role !== 'rider' || user.id !== riderId)) {
       throw new AppError(403, 'FORBIDDEN', 'You can only update your own rider location');
     }
+    if (user.role === 'admin' && user.isDemo) {
+      throw new AppError(403, 'FORBIDDEN', 'Demo admin cannot update rider locations');
+    }
 
     const nowMs = ping.ts !== undefined ? this.normalizeTimestampMs(ping.ts) : Date.now();
     const metaKey = REDIS_KEYS.riderMeta(riderId);
