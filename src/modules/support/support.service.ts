@@ -240,7 +240,12 @@ export class SupportService {
       }
 
       if (assistantMsg.tool_calls && assistantMsg.tool_calls.length > 0) {
-        messages.push(assistantMsg);
+        // Strip provider-specific fields (e.g. Groq reasoning) before echoing back to chat completions
+        messages.push({
+          role: 'assistant',
+          content: assistantMsg.content ?? null,
+          tool_calls: assistantMsg.tool_calls,
+        });
         for (const call of assistantMsg.tool_calls) {
           const name = call.function.name as SupportToolName;
           let parsedArgs: Record<string, unknown> = {};
