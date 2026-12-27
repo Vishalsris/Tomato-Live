@@ -69,6 +69,19 @@ npm run build
 npm run simulate -- --url=http://127.0.0.1:3000 --riders=100 --orders=300 --duration-sec=120 --drain-sec=150
 ```
 
+## Render Deployment (`render.yaml` — Free Plans)
+
+`render.yaml` provisions all three services in `singapore` on Render's **Free** tier (Docker web service `tomato-live` with `/api/health` check and `RUN_WORKER=true`, Render Postgres `tomato-live-db`, and Render Key Value `tomato-live-redis` with `maxmemoryPolicy: noeviction` and `ipAllowList: []`).
+
+1. Push this repo to GitHub/GitLab.
+2. In Render, go to **New → Blueprint** and select the repo.
+3. Enter the manual secrets prompted by `sync: false`: `PAYMENT_WEBHOOK_SECRET`, `DEMO_PASSWORD` (min 8 chars), and optional `LLM_API_KEY`. (`JWT_SECRET` is auto-generated; `DATABASE_URL` and `REDIS_URL` are wired automatically; `EVAL_ENABLED` and `DEMO_RUSH_ENABLED` stay `"true"` across Blueprint syncs.)
+
+### Free-Plan Limits to Know
+- **Web Service (`plan: free`)**: spins down after **15 minutes** of no inbound traffic (which pauses the in-process BullMQ worker and 5 s sweeper until the next request). Cold starts take ~1 minute. Includes 750 free instance hours/month and an ephemeral filesystem (no persistent disks).
+- **Render Postgres (`plan: free`)**: expires **30 days** after creation (14-day grace period to upgrade before data deletion), 1 GB SSD storage, 100 connections, no automated backups.
+- **Render Key Value (`plan: free`)**: **25 MB** memory, up to 50 connections, and **no disk persistence** (a restart clears BullMQ jobs and Redis GEO/lastseen state; the 5 s sweeper recovers stuck `READY` orders from Postgres once riders ping again). `maxmemoryPolicy: noeviction` is kept so BullMQ jobs are never silently evicted while running.
+
 ## Production Deployment (Docker Compose + Caddy HTTPS)
 
 1. Provision a Linux VM (Ubuntu 24.04, 2 vCPU / 4 GB RAM) with Docker + Compose plugin.
